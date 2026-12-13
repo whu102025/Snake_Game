@@ -1,48 +1,66 @@
 #include "raylib.h"
 #include <stdio.h>
 #include <stdlib.h>
+
 #define CELL_SIZE 30
+
+//將所有遊戲狀態組合在 GameState 這個結構中
+typedef struct{
+    int height;
+    int width;
+    char** map;
+    int x_movement; //水平移動方向(-1:左，0:不動，1:右)
+    int y_movement; //垂直移動方向(-1:上，0:不動，1:下)
+    int snakeX[1000]; //記錄蛇每一節身體的 X 座標(0 是頭)
+    int snakeY[1000]; //記錄蛇每一節身體的 Y 座標(0 是頭)
+    int snake_length; //蛇目前的長度
+    double moveTimer; //自從蛇上次走了一步之後過了多久
+    double moveInterval; //蛇走一步要等多久
+} GameState;
 
 char** map_create(int height, int width);
 void map_free(int height, char** map);
+void initialize_game(GameState* gamestate, int height, int width);
+void snakestate(GameState* gamestate, double frameInterval);
+void nevigation_contorl(GameState* gamestate);
+void game_drawing(GameState* gamestate);
 
 int main(void) {
     //詢問玩家地圖的長與寬，小於5重問
     int height = 0, width = 0;
     while(height < 5 || width < 5){
-        printf("Enter map heigth and width(min 5): \n");
+        printf("Enter map height and width(min 5): \n");
         scanf("%d%d", &height, &width);
     }
 
-    //建地圖
-    char** map = map_create(height, width);
+    //初始化遊戲狀態
+    GameState gamestate;
+    initialize_game(&gamestate, height, width);
 
-    //開啟視窗
+    //開啟 Raylib 視窗
     InitWindow(width * CELL_SIZE, height * CELL_SIZE, "Snake Game");
-    SetTargetFPS(60);
+    SetTargetFPS(60); //每秒更新 60 幀
 
     while (!WindowShouldClose()) {
+        double frameInterval = GetFrameTime(); //距離上一幀過了幾秒
+        nevigation_contorl(&gamestate);
+        snakestate(&gamestate, frameInterval);
+
         BeginDrawing();
-            ClearBackground(RAYWHITE);
-            //畫背景底色
-            for(int y = 0; y < height; ++y){
-                for(int x = 0; x < width; ++x){
-                    DrawRectangle(x * CELL_SIZE, y * CELL_SIZE, CELL_SIZE, CELL_SIZE, (Color){144, 200, 144, 255});
-                }
-            }
+            game_drawing(&gamestate);
         EndDrawing();
     }
-    map_free(height, map); //還記憶體
-    CloseWindow();
+    map_free(gamestate.height, gamestate.map); //還記憶體
+    CloseWindow(); //關閉 Raylib 視窗
     return 0;
 }
 
 char** map_create(int height, int width){
-    char** map = (char**)malloc(height * sizeof(char*));
+    char** map = (char**)malloc(height * sizeof(char*)); //配置 height 列的指標空間
     for(int y = 0; y < height; ++y){
-        map[y] = (char*)malloc(width*sizeof(char));
+        map[y] = (char*)malloc(width*sizeof(char)); //為每一列配置 width 格的字元空間
         for(int x = 0; x < width; ++x){
-            map[y][x] = ' ';
+            map[y][x] = ' '; //將每一格設為空白
         }
     }
     return map;
@@ -53,4 +71,62 @@ void map_free(int height, char** map){
         free(map[y]);
     }
     free(map);
+}
+
+void initialize_game(GameState* gamestate, int height, int width){
+    gamestate->height = height;
+    gamestate->width = width;
+
+    //建地圖
+    gamestate->map = map_create(height, width);
+
+    //將蛇的長度預設為 3，並且出現在畫面中央
+    gamestate->snake_length = 3;
+    for(int i = 0; i < gamestate->snake_length; ++i){
+        gamestate->snakeX[i] = (width / 2) - i; //蛇的身體一節一節向左排
+        gamestate->snakeY[i] = height / 2;
+    }
+
+    gamestate-> x_movement = 1;//預設往右走
+    gamestate-> y_movement = 0;
+    gamestate->moveTimer = 0.0;
+    gamestate->moveInterval = 0.2; //蛇每 0.2 秒一格
+}
+
+void snakestate(GameState* gamestate, double frameInterval){
+    gamestate->moveTimer += frameInterval; //累加距離上一幀經過的時間
+    if(gamestate->moveTimer < gamestate->moveInterval) return; //若未達到設定的間隔門檻，就先不移動
+    gamestate->moveTimer = 0;
+
+    //計算蛇頭下一步會到達的位置
+    int nextX = gamestate->snakeX[0] + gamestate->x_movement;
+    int nextY = gamestate->snakeY[0] + gamestate->y_movement;
+
+    //每節身體跟著前一節走
+    for(int i = gamestate->snake_length - 1; i > 0; --i){
+        gamestate->snakeX[i] = gamestate->snakeX[i-1];
+        gamestate->snakeY[i] = gamestate->snakeY[i-1];
+    }
+
+    //更新蛇頭的新位置
+    gamestate->snakeX[0] = nextX;
+    gamestate->snakeY[0] = nextY;
+}
+
+//用 WSAD 鍵控制上下左右，並防止 180 度轉向
+void nevigation_contorl(GameState* gamestate){
+    if(IsKeyPressed(KEY_W) && gamestate->y_movement != 1){gamestate->x_movement = 0; gamestate->y_movement = -1;}
+    if(IsKeyPressed(KEY_S) && gamestate->y_movement != -1){gamestate->x_movement = 0; gamestate->y_movement = 1;}
+    if(IsKeyPressed(KEY_A) && gamestate->x_movement != 1){gamestate->x_movement = -1; gamestate->y_movement = 0;}
+    if(IsKeyPressed(KEY_D) && gamestate->x_movement != -1){gamestate->x_movement = 1; gamestate->y_movement = 0;}
+}
+
+void game_drawing(GameState* gamestate){
+    ClearBackground((Color){144, 200, 144, 255}); //畫背景底色(淺綠色)
+
+    //畫出蛇的身體(頭是黑色，身體是深綠色)
+    for(int i = 0; i < gamestate->snake_length; ++i){
+        Color c = (i == 0) ? BLACK : DARKGREEN;
+        DrawRectangle(gamestate->snakeX[i]*CELL_SIZE, gamestate->snakeY[i]*CELL_SIZE, CELL_SIZE, CELL_SIZE, c);
+    }
 }
