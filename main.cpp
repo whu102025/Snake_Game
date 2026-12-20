@@ -1,6 +1,7 @@
 #include "raylib.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #define CELL_SIZE 30
 
@@ -22,10 +23,12 @@ char** map_create(int height, int width);
 void map_free(int height, char** map);
 void initialize_game(GameState* gamestate, int height, int width);
 void snakestate(GameState* gamestate, double frameInterval);
-void nevigation_contorl(GameState* gamestate);
+void navigation_control(GameState* gamestate);
 void game_drawing(GameState* gamestate);
 
 int main(void) {
+    srand(time(0));
+
     //詢問玩家地圖的長與寬，小於5重問
     int height = 0, width = 0;
     while(height < 5 || width < 5){
@@ -43,7 +46,7 @@ int main(void) {
 
     while (!WindowShouldClose()) {
         double frameInterval = GetFrameTime(); //距離上一幀過了幾秒
-        nevigation_contorl(&gamestate);
+        navigation_control(&gamestate);
         snakestate(&gamestate, frameInterval);
 
         BeginDrawing();
@@ -90,7 +93,32 @@ void initialize_game(GameState* gamestate, int height, int width){
     gamestate-> x_movement = 1;//預設往右走
     gamestate-> y_movement = 0;
     gamestate->moveTimer = 0.0;
-    gamestate->moveInterval = 0.2; //蛇每 0.2 秒一格
+    gamestate->moveInterval = 0.3; //蛇每 0.3 秒走一格
+
+    //隨機生成障礙物
+    int obstacle_count = height * width / 20;
+    if(obstacle_count < 3) obstacle_count = 3;
+    int obstacle_X, obstacle_Y;
+    for(int i = 0; i < obstacle_count; ++i){
+        do{
+            obstacle_X = rand() % width;
+            obstacle_Y = rand() % height;
+        //障礙物生成在非空白處、蛇的身體上或蛇頭的前方 3 格內 -> 重選
+        } while((gamestate->map[obstacle_Y][obstacle_X] != ' ') || 
+                (obstacle_Y == height / 2 && width / 2 - 2 <= obstacle_X && obstacle_X <= width / 2 + 3));
+        gamestate->map[obstacle_Y][obstacle_X] = '#';
+    }
+
+    //隨機生成食物
+    int food_X, food_Y;
+    do{
+        food_X = rand() % width;
+        food_Y = rand() % height;
+    //食物生成在非空白處、蛇的身體上或蛇頭的前方 3 格內 -> 重選
+    } while((gamestate->map[food_Y][food_X] != ' ') ||
+            (food_Y == height / 2 && width / 2 - 2 <= food_X && food_X <= width / 2 + 3));
+    gamestate->map[food_Y][food_X] = 'F';
+
 }
 
 void snakestate(GameState* gamestate, double frameInterval){
@@ -114,7 +142,7 @@ void snakestate(GameState* gamestate, double frameInterval){
 }
 
 //用 WSAD 鍵控制上下左右，並防止 180 度轉向
-void nevigation_contorl(GameState* gamestate){
+void navigation_control(GameState* gamestate){
     if(IsKeyPressed(KEY_W) && gamestate->y_movement != 1){gamestate->x_movement = 0; gamestate->y_movement = -1;}
     if(IsKeyPressed(KEY_S) && gamestate->y_movement != -1){gamestate->x_movement = 0; gamestate->y_movement = 1;}
     if(IsKeyPressed(KEY_A) && gamestate->x_movement != 1){gamestate->x_movement = -1; gamestate->y_movement = 0;}
@@ -124,9 +152,19 @@ void nevigation_contorl(GameState* gamestate){
 void game_drawing(GameState* gamestate){
     ClearBackground((Color){144, 200, 144, 255}); //畫背景底色(淺綠色)
 
-    //畫出蛇的身體(頭是黑色，身體是深綠色)
+    //畫出蛇的身體(頭是橘色，身體是黃色)
     for(int i = 0; i < gamestate->snake_length; ++i){
-        Color c = (i == 0) ? BLACK : DARKGREEN;
+        Color c = (i == 0) ? ORANGE : YELLOW;
         DrawRectangle(gamestate->snakeX[i]*CELL_SIZE, gamestate->snakeY[i]*CELL_SIZE, CELL_SIZE, CELL_SIZE, c);
+    }
+
+    //畫出障礙物、食物
+    for(int y = 0; y < gamestate->height; ++y){
+        for(int x = 0; x < gamestate->width; ++x){
+            if(gamestate->map[y][x] == '#')
+                DrawRectangle(x*CELL_SIZE, y*CELL_SIZE, CELL_SIZE, CELL_SIZE, BLACK);
+            else if(gamestate->map[y][x] == 'F')
+                DrawRectangle(x*CELL_SIZE, y*CELL_SIZE, CELL_SIZE, CELL_SIZE, RED);
+        }
     }
 }
