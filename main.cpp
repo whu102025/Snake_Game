@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include <stdbool.h>
 
 #define CELL_SIZE 30
 
@@ -17,6 +18,7 @@ typedef struct{
     int snake_length; //蛇目前的長度
     double moveTimer; //自從蛇上次走了一步之後過了多久
     double moveInterval; //蛇走一步要等多久
+    bool is_game_over;
 } GameState;
 
 char** map_create(int height, int width);
@@ -46,8 +48,10 @@ int main(void) {
 
     while (!WindowShouldClose()) {
         double frameInterval = GetFrameTime(); //距離上一幀過了幾秒
-        navigation_control(&gamestate);
-        snakestate(&gamestate, frameInterval);
+        if(gamestate.is_game_over == false){
+            navigation_control(&gamestate);
+            snakestate(&gamestate, frameInterval);
+        }
 
         BeginDrawing();
             game_drawing(&gamestate);
@@ -79,6 +83,7 @@ void map_free(int height, char** map){
 void initialize_game(GameState* gamestate, int height, int width){
     gamestate->height = height;
     gamestate->width = width;
+    gamestate->is_game_over = false;
 
     //建地圖
     gamestate->map = map_create(height, width);
@@ -130,6 +135,26 @@ void snakestate(GameState* gamestate, double frameInterval){
     int nextX = gamestate->snakeX[0] + gamestate->x_movement;
     int nextY = gamestate->snakeY[0] + gamestate->y_movement;
 
+    //檢查是否撞牆
+    if(nextX < 0 || nextX >= gamestate->width || nextY < 0 || nextY >= gamestate->height){
+        gamestate->is_game_over = true;
+        return;
+    }
+
+    //檢查是否撞到障礙物
+    if(gamestate->map[nextY][nextX] == '#'){
+        gamestate->is_game_over = true;
+        return;
+    }
+
+    //檢查是否撞到自己身體
+    for(int i = 1; i < gamestate->snake_length-1; ++i){
+        if(nextX == gamestate->snakeX[i] && nextY == gamestate->snakeY[i]){
+            gamestate->is_game_over = true;
+            return;
+        }
+    }
+
     //每節身體跟著前一節走
     for(int i = gamestate->snake_length - 1; i > 0; --i){
         gamestate->snakeX[i] = gamestate->snakeX[i-1];
@@ -166,5 +191,17 @@ void game_drawing(GameState* gamestate){
             else if(gamestate->map[y][x] == 'F')
                 DrawRectangle(x*CELL_SIZE, y*CELL_SIZE, CELL_SIZE, CELL_SIZE, RED);
         }
+    }
+
+    //畫出 Gameover
+    if(gamestate->is_game_over == true){
+        int font_size = (int)(gamestate->width * CELL_SIZE * 0.1f);
+        if(font_size < 27) font_size = 27;
+        int text_width = MeasureText("Game Over!", font_size);
+        int bold = (font_size >= 40) ? 2 : 1;
+        DrawText("Game Over!", (gamestate->width * CELL_SIZE - text_width) / 2, (gamestate->height * CELL_SIZE - font_size) / 2, font_size, RED);
+        DrawText("Game Over!", (gamestate->width * CELL_SIZE - text_width) / 2 + bold, (gamestate->height * CELL_SIZE - font_size) / 2, font_size, RED);
+        DrawText("Game Over!", (gamestate->width * CELL_SIZE - text_width) / 2, (gamestate->height * CELL_SIZE - font_size) / 2 + bold, font_size, RED);
+        DrawText("Game Over!", (gamestate->width * CELL_SIZE - text_width) / 2 + bold, (gamestate->height * CELL_SIZE - font_size) / 2 + bold, font_size, RED);
     }
 }
