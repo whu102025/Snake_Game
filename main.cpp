@@ -27,6 +27,7 @@ void initialize_game(GameState* gamestate, int height, int width);
 void snakestate(GameState* gamestate, double frameInterval);
 void navigation_control(GameState* gamestate);
 void game_drawing(GameState* gamestate);
+void generate_food(GameState* gamestate);
 
 int main(void) {
     srand(time(0));
@@ -115,15 +116,19 @@ void initialize_game(GameState* gamestate, int height, int width){
     }
 
     //隨機生成食物
+    generate_food(gamestate);
+
+}
+
+void generate_food(GameState* gamestate){
     int food_X, food_Y;
     do{
-        food_X = rand() % width;
-        food_Y = rand() % height;
+        food_X = rand() % gamestate->width;
+        food_Y = rand() % gamestate->height;
     //食物生成在非空白處、蛇的身體上或蛇頭的前方 3 格內 -> 重選
     } while((gamestate->map[food_Y][food_X] != ' ') ||
-            (food_Y == height / 2 && width / 2 - 2 <= food_X && food_X <= width / 2 + 3));
+            (food_Y == gamestate->height / 2 && gamestate->width / 2 - 2 <= food_X && food_X <= gamestate->width / 2 + 3));
     gamestate->map[food_Y][food_X] = 'F';
-
 }
 
 void snakestate(GameState* gamestate, double frameInterval){
@@ -159,6 +164,16 @@ void snakestate(GameState* gamestate, double frameInterval){
     for(int i = gamestate->snake_length - 1; i > 0; --i){
         gamestate->snakeX[i] = gamestate->snakeX[i-1];
         gamestate->snakeY[i] = gamestate->snakeY[i-1];
+    }
+
+    //吃到食物身體變長 + 生成新食物
+    if(gamestate->map[nextY][nextX] == 'F'){
+        gamestate->snakeX[gamestate->snake_length] = gamestate->snakeX[gamestate->snake_length-1];
+        gamestate->snakeY[gamestate->snake_length] = gamestate->snakeY[gamestate->snake_length-1];
+        ++gamestate->snake_length;
+
+        gamestate->map[nextY][nextX] = ' ';
+        generate_food(gamestate);
     }
 
     //更新蛇頭的新位置
