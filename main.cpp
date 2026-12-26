@@ -16,9 +16,14 @@ typedef struct{
     int snakeX[1000]; //記錄蛇每一節身體的 X 座標(0 是頭)
     int snakeY[1000]; //記錄蛇每一節身體的 Y 座標(0 是頭)
     int snake_length; //蛇目前的長度
+    int current_score;
+    int target_score;
+    int food_point;
     double moveTimer; //自從蛇上次走了一步之後過了多久
     double moveInterval; //蛇走一步要等多久
     bool is_game_over;
+    bool is_game_win;
+    Rectangle restart_button;
 } GameState;
 
 char** map_create(int height, int width);
@@ -39,19 +44,25 @@ int main(void) {
         scanf("%d%d", &height, &width);
     }
 
-    //初始化遊戲狀態
-    GameState gamestate;
-    initialize_game(&gamestate, height, width);
-
     //開啟 Raylib 視窗
     InitWindow(width * CELL_SIZE, height * CELL_SIZE, "Snake Game");
     SetTargetFPS(60); //每秒更新 60 幀
 
+    //初始化遊戲狀態
+    GameState gamestate;
+    initialize_game(&gamestate, height, width);
+
     while (!WindowShouldClose()) {
         double frameInterval = GetFrameTime(); //距離上一幀過了幾秒
-        if(gamestate.is_game_over == false){
+        if(gamestate.is_game_over == false && gamestate.is_game_win == false){
             navigation_control(&gamestate);
             snakestate(&gamestate, frameInterval);
+        }else{
+            if((CheckCollisionPointRec(GetMousePosition(), gamestate.restart_button) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ||
+                IsKeyPressed(KEY_R)){
+                map_free(gamestate.height, gamestate.map);
+                initialize_game(&gamestate, height, width);
+            }
         }
 
         BeginDrawing();
@@ -85,6 +96,11 @@ void initialize_game(GameState* gamestate, int height, int width){
     gamestate->height = height;
     gamestate->width = width;
     gamestate->is_game_over = false;
+    gamestate->is_game_win = false;
+    gamestate-> x_movement = 1;//預設往右走
+    gamestate-> y_movement = 0;
+    gamestate->moveTimer = 0.0;
+    gamestate->moveInterval = 0.3; //蛇每 0.3 秒走一格
 
     //建地圖
     gamestate->map = map_create(height, width);
@@ -95,11 +111,6 @@ void initialize_game(GameState* gamestate, int height, int width){
         gamestate->snakeX[i] = (width / 2) - i; //蛇的身體一節一節向左排
         gamestate->snakeY[i] = height / 2;
     }
-
-    gamestate-> x_movement = 1;//預設往右走
-    gamestate-> y_movement = 0;
-    gamestate->moveTimer = 0.0;
-    gamestate->moveInterval = 0.3; //蛇每 0.3 秒走一格
 
     //隨機生成障礙物
     int obstacle_count = height * width / 20;
@@ -118,16 +129,50 @@ void initialize_game(GameState* gamestate, int height, int width){
     //隨機生成食物
     generate_food(gamestate);
 
+    //設定分數
+    int total_cells = height * width;
+    int walkable_cells = total_cells - obstacle_count;
+
+    int target_food = walkable_cells * 0.12;
+    if(target_food < 5) target_food = 5;
+    else if(target_food > 40) target_food = 40; 
+
+    gamestate->current_score = 0;
+    gamestate->food_point = 10;
+    gamestate->target_score = target_food * gamestate->food_point;
+
+    //設定 Restart 按鈕的尺寸與位置
+    int screen_width = width * CELL_SIZE;
+    int screen_height = height * CELL_SIZE;
+
+    int button_font_size = (int)(screen_width * 0.06f);
+    if(button_font_size < 20) button_font_size = 20;
+
+    float button_width = MeasureText("Restart", button_font_size) + button_font_size * 1.2f;
+    float button_height = button_font_size * 1.6f;
+    float button_X = (screen_width - button_width) / 2.0f;
+    float button_Y = (screen_height / 2.0f) + gamestate->height * 0.7;
+
+    gamestate->restart_button = (Rectangle){button_X, button_Y, button_width, button_height};
 }
 
 void generate_food(GameState* gamestate){
     int food_X, food_Y;
+    bool on_snake;
     do{
         food_X = rand() % gamestate->width;
         food_Y = rand() % gamestate->height;
-    //食物生成在非空白處、蛇的身體上或蛇頭的前方 3 格內 -> 重選
+
+        on_snake = false;
+        for(int i = 0; i < gamestate->snake_length; ++i){
+            if(gamestate->snakeX[i] == food_X && gamestate->snakeY[i] == food_Y){
+                on_snake = true;
+                break;
+            }
+        }
+    //食物生成在非空白處或蛇的身體上 -> 重選
     } while((gamestate->map[food_Y][food_X] != ' ') ||
-            (food_Y == gamestate->height / 2 && gamestate->width / 2 - 2 <= food_X && food_X <= gamestate->width / 2 + 3));
+            (on_snake == true));
     gamestate->map[food_Y][food_X] = 'F';
 }
 
@@ -152,33 +197,42 @@ void snakestate(GameState* gamestate, double frameInterval){
         return;
     }
 
-    //檢查是否撞到自己身體
-    for(int i = 1; i < gamestate->snake_length-1; ++i){
-        if(nextX == gamestate->snakeX[i] && nextY == gamestate->snakeY[i]){
-            gamestate->is_game_over = true;
-            return;
-        }
-    }
+    int tailX = gamestate->snakeX[gamestate->snake_length - 1];
+    int tailY = gamestate->snakeY[gamestate->snake_length - 1];
 
     //每節身體跟著前一節走
     for(int i = gamestate->snake_length - 1; i > 0; --i){
         gamestate->snakeX[i] = gamestate->snakeX[i-1];
         gamestate->snakeY[i] = gamestate->snakeY[i-1];
     }
+    //更新蛇頭的新位置
+    gamestate->snakeX[0] = nextX;
+    gamestate->snakeY[0] = nextY;
 
-    //吃到食物身體變長 + 生成新食物
+    //檢查是否撞到自己身體
+    for(int i = 1; i < gamestate->snake_length; ++i){
+        if(gamestate->snakeX[0] == gamestate->snakeX[i] && gamestate->snakeY[0] == gamestate->snakeY[i]){
+            gamestate->is_game_over = true;
+            return;
+        }
+    }
+
+    //吃到食物身體變長->加分 + 生成新食物
     if(gamestate->map[nextY][nextX] == 'F'){
-        gamestate->snakeX[gamestate->snake_length] = gamestate->snakeX[gamestate->snake_length-1];
-        gamestate->snakeY[gamestate->snake_length] = gamestate->snakeY[gamestate->snake_length-1];
+        gamestate->snakeX[gamestate->snake_length] = tailX;
+        gamestate->snakeY[gamestate->snake_length] = tailY;
         ++gamestate->snake_length;
+
+        //加分、檢查是否達到目標分數
+        gamestate->current_score += gamestate->food_point;
+        if(gamestate->current_score >= gamestate->target_score){
+            gamestate->is_game_win = true;
+            return;
+        }
 
         gamestate->map[nextY][nextX] = ' ';
         generate_food(gamestate);
     }
-
-    //更新蛇頭的新位置
-    gamestate->snakeX[0] = nextX;
-    gamestate->snakeY[0] = nextY;
 }
 
 //用 WSAD 鍵控制上下左右，並防止 180 度轉向
@@ -208,15 +262,35 @@ void game_drawing(GameState* gamestate){
         }
     }
 
-    //畫出 Gameover
-    if(gamestate->is_game_over == true){
-        int font_size = (int)(gamestate->width * CELL_SIZE * 0.1f);
-        if(font_size < 27) font_size = 27;
-        int text_width = MeasureText("Game Over!", font_size);
-        int bold = (font_size >= 40) ? 2 : 1;
-        DrawText("Game Over!", (gamestate->width * CELL_SIZE - text_width) / 2, (gamestate->height * CELL_SIZE - font_size) / 2, font_size, RED);
-        DrawText("Game Over!", (gamestate->width * CELL_SIZE - text_width) / 2 + bold, (gamestate->height * CELL_SIZE - font_size) / 2, font_size, RED);
-        DrawText("Game Over!", (gamestate->width * CELL_SIZE - text_width) / 2, (gamestate->height * CELL_SIZE - font_size) / 2 + bold, font_size, RED);
-        DrawText("Game Over!", (gamestate->width * CELL_SIZE - text_width) / 2 + bold, (gamestate->height * CELL_SIZE - font_size) / 2 + bold, font_size, RED);
+    if(gamestate->is_game_over == true || gamestate->is_game_win == true){
+        int screen_width = gamestate->width * CELL_SIZE;
+        int screen_height = gamestate->height * CELL_SIZE;
+
+        //畫出 "Game Over!" 或 "You Win!"
+        int title_font_size = (int)(screen_width * 0.14f);
+        if(title_font_size < 27) title_font_size = 27;
+
+        const char *title = (gamestate->is_game_win == true) ? "You Win!" : "Game Over!";
+        Color title_color = (gamestate->is_game_win == true) ? GOLD : RED;
+
+        int title_width = MeasureText(title, title_font_size);
+        int title_X = (screen_width - title_width) / 2;
+        int title_Y = (screen_height / 2) - title_font_size - gamestate->height * 0.1;
+        int bold = (title_font_size >= 40) ? 2 : 1;
+        DrawText(title, title_X,        title_Y,        title_font_size, title_color);
+        DrawText(title, title_X + bold, title_Y,        title_font_size, title_color);
+        DrawText(title, title_X,        title_Y + bold, title_font_size, title_color);
+        DrawText(title, title_X + bold, title_Y + bold, title_font_size, title_color);
+
+        //畫出 Restart 按鈕
+        DrawRectangleRec(gamestate->restart_button, DARKGRAY);
+        DrawRectangleLinesEx(gamestate->restart_button, 2, WHITE);
+
+        int button_font_size = (int)(screen_width * 0.06f);
+        if(button_font_size < 20) button_font_size = 20;
+        int button_text_width = MeasureText("Restart", button_font_size);
+        int button_text_X = (int) gamestate->restart_button.x + (gamestate->restart_button.width - button_text_width) / 2;
+        int button_text_Y = (int) gamestate->restart_button.y + (gamestate->restart_button.height - button_font_size) / 2;
+        DrawText("Restart", button_text_X, button_text_Y, button_font_size, WHITE);
     }
 }
