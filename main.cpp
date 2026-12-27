@@ -8,13 +8,15 @@
 
 //將所有遊戲狀態組合在 GameState 這個結構中
 typedef struct{
-    int height;
-    int width;
     char** map;
+    int hud_height; //資訊列高度
+    int height; //遊戲螢幕高
+    int width; //遊戲螢幕寬
     int x_movement; //水平移動方向(-1:左，0:不動，1:右)
     int y_movement; //垂直移動方向(-1:上，0:不動，1:下)
-    int snakeX[1000]; //記錄蛇每一節身體的 X 座標(0 是頭)
-    int snakeY[1000]; //記錄蛇每一節身體的 Y 座標(0 是頭)
+    int* snakeX; //記錄蛇每一節身體的 X 座標(0 是頭)
+    int* snakeY; //記錄蛇每一節身體的 Y 座標(0 是頭)
+    int snake_capacity; //目前已配置的容量上限
     int snake_length; //蛇目前的長度
     int current_score;
     int target_score;
@@ -28,11 +30,16 @@ typedef struct{
 
 char** map_create(int height, int width);
 void map_free(int height, char** map);
-void initialize_game(GameState* gamestate, int height, int width);
+bool snake_malloc(GameState* gamestate, int capacity);
+void snake_free(GameState* gamestate);
+bool snake_capacity_check(GameState* gamestate, int needed);
+int hud_height_calculation(int height, int width);
+void initialize_game(GameState* gamestate, int hud_height, int height, int width);
 void snakestate(GameState* gamestate, double frameInterval);
 void navigation_control(GameState* gamestate);
 void game_drawing(GameState* gamestate);
 void generate_food(GameState* gamestate);
+void hud_drawing(GameState* gamestate, int screen_width);
 
 int main(void) {
     srand(time(0));
@@ -45,12 +52,13 @@ int main(void) {
     }
 
     //開啟 Raylib 視窗
-    InitWindow(width * CELL_SIZE, height * CELL_SIZE, "Snake Game");
+    int hud_height = hud_height_calculation(height, width);
+    InitWindow(width * CELL_SIZE, height * CELL_SIZE + hud_height, "Snake Game");
     SetTargetFPS(60); //每秒更新 60 幀
 
     //初始化遊戲狀態
-    GameState gamestate;
-    initialize_game(&gamestate, height, width);
+    GameState gamestate = {0};
+    initialize_game(&gamestate, hud_height, height, width);
 
     while (!WindowShouldClose()) {
         double frameInterval = GetFrameTime(); //距離上一幀過了幾秒
@@ -60,8 +68,9 @@ int main(void) {
         }else{
             if((CheckCollisionPointRec(GetMousePosition(), gamestate.restart_button) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ||
                 IsKeyPressed(KEY_R)){
+                snake_free(&gamestate);
                 map_free(gamestate.height, gamestate.map);
-                initialize_game(&gamestate, height, width);
+                initialize_game(&gamestate, hud_height, height, width);
             }
         }
 
@@ -69,6 +78,7 @@ int main(void) {
             game_drawing(&gamestate);
         EndDrawing();
     }
+    snake_free(&gamestate);
     map_free(gamestate.height, gamestate.map); //還記憶體
     CloseWindow(); //關閉 Raylib 視窗
     return 0;
@@ -92,7 +102,57 @@ void map_free(int height, char** map){
     free(map);
 }
 
-void initialize_game(GameState* gamestate, int height, int width){
+bool snake_malloc(GameState* gamestate, int capacity){
+    gamestate->snakeX = (int*)malloc(capacity * sizeof(int));
+    gamestate->snakeY = (int*)malloc(capacity * sizeof(int));
+    
+    if(gamestate->snakeX == NULL || gamestate->snakeY == NULL){
+        snake_free(gamestate);
+        return false;
+    }else{
+        gamestate->snake_capacity = capacity;
+        return true;
+    }
+}
+
+void snake_free(GameState* gamestate){
+    free(gamestate->snakeX);
+    free(gamestate->snakeY);
+    gamestate->snakeX = NULL;
+    gamestate->snakeY = NULL;
+    gamestate->snake_capacity = 0;
+    gamestate->snake_length = 0;
+}
+
+bool snake_capacity_check(GameState* gamestate, int needed){
+    if(needed <= gamestate->snake_capacity) return true;
+    else{
+        int new_capacity = gamestate->snake_capacity * 2;
+        while(needed > new_capacity) new_capacity *= 2;
+
+        int* newX = (int*)realloc(gamestate->snakeX, new_capacity*sizeof(int));
+        if(newX == NULL) return false;
+        gamestate->snakeX = newX;
+        int* newY = (int*)realloc(gamestate->snakeY, new_capacity*sizeof(int));
+        if(newY == NULL) return false;
+        gamestate->snakeY = newY;
+        
+        gamestate->snake_capacity = new_capacity;
+        return true;
+    }
+}
+
+int hud_height_calculation(int height, int width){
+    int hud = (int)(height * CELL_SIZE * 0.12f);
+    if(hud < 30) hud = 30;
+    else if(hud > 70) hud = 70;
+
+    if(width < 7 && height > 10) hud = 36;
+    return hud;
+}
+
+void initialize_game(GameState* gamestate, int hud_height, int height, int width){
+    gamestate->hud_height = hud_height;
     gamestate->height = height;
     gamestate->width = width;
     gamestate->is_game_over = false;
@@ -104,6 +164,15 @@ void initialize_game(GameState* gamestate, int height, int width){
 
     //建地圖
     gamestate->map = map_create(height, width);
+    if(gamestate->map == NULL){
+        gamestate->is_game_over = true;
+        return;
+    }
+    //配置蛇座標的初始容量
+    if(snake_malloc(gamestate, height * width) == false){
+        gamestate->is_game_over = true;
+        return;
+    }
 
     //將蛇的長度預設為 3，並且出現在畫面中央
     gamestate->snake_length = 3;
@@ -133,7 +202,7 @@ void initialize_game(GameState* gamestate, int height, int width){
     int total_cells = height * width;
     int walkable_cells = total_cells - obstacle_count;
 
-    int target_food = walkable_cells * 0.12;
+    int target_food = walkable_cells * 0.12f;
     if(target_food < 5) target_food = 5;
     else if(target_food > 40) target_food = 40; 
 
@@ -146,12 +215,13 @@ void initialize_game(GameState* gamestate, int height, int width){
     int screen_height = height * CELL_SIZE;
 
     int button_font_size = (int)(screen_width * 0.06f);
-    if(button_font_size < 20) button_font_size = 20;
+    if(button_font_size < 15) button_font_size = 15;
+    else if(button_font_size < 20) button_font_size = 20;
 
     float button_width = MeasureText("Restart", button_font_size) + button_font_size * 1.2f;
     float button_height = button_font_size * 1.6f;
     float button_X = (screen_width - button_width) / 2.0f;
-    float button_Y = (screen_height / 2.0f) + gamestate->height * 0.7;
+    float button_Y = hud_height + (screen_height / 2.0f) + gamestate->height * 0.9f;
 
     gamestate->restart_button = (Rectangle){button_X, button_Y, button_width, button_height};
 }
@@ -219,19 +289,24 @@ void snakestate(GameState* gamestate, double frameInterval){
 
     //吃到食物身體變長->加分 + 生成新食物
     if(gamestate->map[nextY][nextX] == 'F'){
-        gamestate->snakeX[gamestate->snake_length] = tailX;
-        gamestate->snakeY[gamestate->snake_length] = tailY;
-        ++gamestate->snake_length;
+        if(snake_capacity_check(gamestate, gamestate->snake_length + 1) == true){
+            gamestate->snakeX[gamestate->snake_length] = tailX;
+            gamestate->snakeY[gamestate->snake_length] = tailY;
+            ++gamestate->snake_length;
 
-        //加分、檢查是否達到目標分數
-        gamestate->current_score += gamestate->food_point;
-        if(gamestate->current_score >= gamestate->target_score){
-            gamestate->is_game_win = true;
+            //加分、檢查是否達到目標分數
+            gamestate->current_score += gamestate->food_point;
+            if(gamestate->current_score >= gamestate->target_score){
+                gamestate->is_game_win = true;
+                return;
+            }
+
+            gamestate->map[nextY][nextX] = ' ';
+            generate_food(gamestate);
+        }else{
+            gamestate->is_game_over = true;
             return;
         }
-
-        gamestate->map[nextY][nextX] = ' ';
-        generate_food(gamestate);
     }
 }
 
@@ -244,38 +319,43 @@ void navigation_control(GameState* gamestate){
 }
 
 void game_drawing(GameState* gamestate){
-    ClearBackground((Color){144, 200, 144, 255}); //畫背景底色(淺綠色)
+    int screen_width = gamestate->width * CELL_SIZE;
+    int screen_height = gamestate->height * CELL_SIZE;
+    // 畫上方 hud 資訊列
+    hud_drawing(gamestate, screen_width);
+    //畫遊戲螢幕底色(淺綠色)
+    DrawRectangle(0, gamestate->hud_height, screen_width, screen_height, (Color){144, 200, 144, 255});
 
     //畫出蛇的身體(頭是橘色，身體是黃色)
     for(int i = 0; i < gamestate->snake_length; ++i){
         Color c = (i == 0) ? ORANGE : YELLOW;
-        DrawRectangle(gamestate->snakeX[i]*CELL_SIZE, gamestate->snakeY[i]*CELL_SIZE, CELL_SIZE, CELL_SIZE, c);
+        DrawRectangle(gamestate->snakeX[i]*CELL_SIZE,
+                      gamestate->hud_height + gamestate->snakeY[i]*CELL_SIZE,
+                      CELL_SIZE, CELL_SIZE, c);
     }
 
     //畫出障礙物、食物
     for(int y = 0; y < gamestate->height; ++y){
         for(int x = 0; x < gamestate->width; ++x){
             if(gamestate->map[y][x] == '#')
-                DrawRectangle(x*CELL_SIZE, y*CELL_SIZE, CELL_SIZE, CELL_SIZE, BLACK);
+                DrawRectangle(x*CELL_SIZE, gamestate->hud_height + y*CELL_SIZE, CELL_SIZE, CELL_SIZE, BLACK);
             else if(gamestate->map[y][x] == 'F')
-                DrawRectangle(x*CELL_SIZE, y*CELL_SIZE, CELL_SIZE, CELL_SIZE, RED);
+                DrawRectangle(x*CELL_SIZE, gamestate->hud_height + y*CELL_SIZE, CELL_SIZE, CELL_SIZE, RED);
         }
     }
 
     if(gamestate->is_game_over == true || gamestate->is_game_win == true){
-        int screen_width = gamestate->width * CELL_SIZE;
-        int screen_height = gamestate->height * CELL_SIZE;
-
         //畫出 "Game Over!" 或 "You Win!"
-        int title_font_size = (int)(screen_width * 0.14f);
-        if(title_font_size < 27) title_font_size = 27;
+        int title_font_size = (int)(screen_width * 0.13f);
+        if(title_font_size < 23) title_font_size = 23;
+        else if(title_font_size < 28) title_font_size = 28;
 
         const char *title = (gamestate->is_game_win == true) ? "You Win!" : "Game Over!";
         Color title_color = (gamestate->is_game_win == true) ? GOLD : RED;
 
         int title_width = MeasureText(title, title_font_size);
         int title_X = (screen_width - title_width) / 2;
-        int title_Y = (screen_height / 2) - title_font_size - gamestate->height * 0.1;
+        int title_Y = gamestate->hud_height + (screen_height / 2) - title_font_size - gamestate->height * 0.1f;
         int bold = (title_font_size >= 40) ? 2 : 1;
         DrawText(title, title_X,        title_Y,        title_font_size, title_color);
         DrawText(title, title_X + bold, title_Y,        title_font_size, title_color);
@@ -287,10 +367,22 @@ void game_drawing(GameState* gamestate){
         DrawRectangleLinesEx(gamestate->restart_button, 2, WHITE);
 
         int button_font_size = (int)(screen_width * 0.06f);
-        if(button_font_size < 20) button_font_size = 20;
+        if(button_font_size < 15) button_font_size = 15;
+        else if(button_font_size < 20) button_font_size = 20;
         int button_text_width = MeasureText("Restart", button_font_size);
         int button_text_X = (int) gamestate->restart_button.x + (gamestate->restart_button.width - button_text_width) / 2;
         int button_text_Y = (int) gamestate->restart_button.y + (gamestate->restart_button.height - button_font_size) / 2;
         DrawText("Restart", button_text_X, button_text_Y, button_font_size, WHITE);
     }
+}
+
+void hud_drawing(GameState* gamestate, int screen_width){
+    DrawRectangle(0, 0, screen_width, gamestate->hud_height, GRAY);
+    DrawLine(0, gamestate->hud_height-1, screen_width, gamestate->hud_height-1, WHITE);
+
+    char hud_text[64];
+    int hud_font_size = (int)(gamestate->hud_height * 0.45f);
+    if(hud_font_size < 14) hud_font_size = 14;
+    snprintf(hud_text, sizeof(hud_text), "Score: %04d/%04d", gamestate->current_score, gamestate->target_score);
+    DrawText(hud_text, 10, (gamestate->hud_height - hud_font_size) / 2, hud_font_size, WHITE);
 }
