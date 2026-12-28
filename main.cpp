@@ -6,8 +6,16 @@
 
 #define CELL_SIZE 30
 
+typedef enum{
+    Booster_None = 0,
+    Booster_Speed,
+    Booster_Size_Reducer,
+    Booster_Extra_Life
+} BoosterType;
+
 //將所有遊戲狀態組合在 GameState 這個結構中
 typedef struct{
+    BoosterType last_booster;
     char** map;
     int hud_height; //資訊列高度
     int height; //遊戲螢幕高
@@ -16,13 +24,20 @@ typedef struct{
     int y_movement; //垂直移動方向(-1:上，0:不動，1:下)
     int* snakeX; //記錄蛇每一節身體的 X 座標(0 是頭)
     int* snakeY; //記錄蛇每一節身體的 Y 座標(0 是頭)
+    int historyX[64]; //蛇頭走過的歷史 X 座標
+    int historyY[64]; //蛇頭走過的歷史 Y 座標
+    int history_count; //目前歷史步數
     int snake_capacity; //目前已配置的容量上限
     int snake_length; //蛇目前的長度
     int current_score;
     int target_score;
     int food_point;
+    int lives;
+    double speed_timer; //道具加速的剩餘秒數
+    double slow_timer; //扣命後緩衝減速的剩餘秒數
     double moveTimer; //自從蛇上次走了一步之後過了多久
-    double moveInterval; //蛇走一步要等多久
+    double base_moveInterval; //(原本)蛇每走一步要等多久
+    double moveInterval; //(加速後)蛇每走一步要等多久
     bool is_game_over;
     bool is_game_win;
     Rectangle restart_button;
@@ -35,10 +50,16 @@ void snake_free(GameState* gamestate);
 bool snake_capacity_check(GameState* gamestate, int needed);
 int hud_height_calculation(int height, int width);
 void initialize_game(GameState* gamestate, int hud_height, int height, int width);
+bool is_on_snake(GameState* gamestate, int x, int y);
+bool find_empty_cell(GameState* gamestate, int* out_x, int* out_y, bool last_resort, bool avoid_safe_zone);
+void generate_food(GameState* gamestate);
+void generate_booster(GameState* gamestate);
 void snakestate(GameState* gamestate, double frameInterval);
+void redirect(GameState* gamestate);
+void rewind_snake(GameState* gamestate, int backsteps);
+void collision_and_life(GameState* gamestate, int nextX, int nextY);
 void navigation_control(GameState* gamestate);
 void game_drawing(GameState* gamestate);
-void generate_food(GameState* gamestate);
 void hud_drawing(GameState* gamestate, int screen_width);
 
 int main(void) {
@@ -57,7 +78,7 @@ int main(void) {
     SetTargetFPS(60); //每秒更新 60 幀
 
     //初始化遊戲狀態
-    GameState gamestate = {0};
+    GameState gamestate = {};
     initialize_game(&gamestate, hud_height, height, width);
 
     while (!WindowShouldClose()) {
@@ -160,7 +181,13 @@ void initialize_game(GameState* gamestate, int hud_height, int height, int width
     gamestate-> x_movement = 1;//預設往右走
     gamestate-> y_movement = 0;
     gamestate->moveTimer = 0.0;
-    gamestate->moveInterval = 0.3; //蛇每 0.3 秒走一格
+    gamestate->speed_timer = 0.0;
+    gamestate->slow_timer = 0.0;
+    gamestate->base_moveInterval = 0.3; //蛇每 0.3 秒走一格
+    gamestate->moveInterval = gamestate->base_moveInterval;
+    gamestate->lives = 3;
+    gamestate->last_booster = Booster_None;
+    gamestate->history_count = 0;
 
     //建地圖
     gamestate->map = map_create(height, width);
@@ -170,6 +197,8 @@ void initialize_game(GameState* gamestate, int hud_height, int height, int width
     }
     //配置蛇座標的初始容量
     if(snake_malloc(gamestate, height * width) == false){
+        map_free(height, gamestate->map);
+        gamestate->map = NULL;
         gamestate->is_game_over = true;
         return;
     }
@@ -186,12 +215,8 @@ void initialize_game(GameState* gamestate, int hud_height, int height, int width
     if(obstacle_count < 3) obstacle_count = 3;
     int obstacle_X, obstacle_Y;
     for(int i = 0; i < obstacle_count; ++i){
-        do{
-            obstacle_X = rand() % width;
-            obstacle_Y = rand() % height;
-        //障礙物生成在非空白處、蛇的身體上或蛇頭的前方 3 格內 -> 重選
-        } while((gamestate->map[obstacle_Y][obstacle_X] != ' ') || 
-                (obstacle_Y == height / 2 && width / 2 - 2 <= obstacle_X && obstacle_X <= width / 2 + 3));
+        if(find_empty_cell(gamestate, &obstacle_X, &obstacle_Y, false, true) == false)
+            break;
         gamestate->map[obstacle_Y][obstacle_X] = '#';
     }
 
@@ -226,30 +251,87 @@ void initialize_game(GameState* gamestate, int hud_height, int height, int width
     gamestate->restart_button = (Rectangle){button_X, button_Y, button_width, button_height};
 }
 
-void generate_food(GameState* gamestate){
-    int food_X, food_Y;
-    bool on_snake;
-    do{
-        food_X = rand() % gamestate->width;
-        food_Y = rand() % gamestate->height;
+bool is_on_snake(GameState* gamestate, int x, int y){
+    for(int i = 0; i < gamestate->snake_length; ++i){
+        if(gamestate->snakeX[i] == x && gamestate->snakeY[i] == y)
+            return true;
+    }
+    return false;
+}
 
-        on_snake = false;
-        for(int i = 0; i < gamestate->snake_length; ++i){
-            if(gamestate->snakeX[i] == food_X && gamestate->snakeY[i] == food_Y){
-                on_snake = true;
-                break;
+bool find_empty_cell(GameState* gamestate,
+                     int* out_x, int* out_y,
+                     bool last_resort, bool avoid_safe_zone){
+    int max_tries = gamestate->height * gamestate->width * 2;
+
+    for(int attempt = 0; attempt < max_tries; ++attempt){
+        int x = rand() % gamestate->width;
+        int y = rand() % gamestate->height;
+
+        if(gamestate->map[y][x] == ' ' && is_on_snake(gamestate, x, y) == false){
+            if(!(avoid_safe_zone && (y == gamestate->height / 2 &&
+                                     gamestate->width / 2 - 2 <= x && x <= gamestate->width / 2 + 3))){
+                *out_x = x;
+                *out_y = y;
+                return true;
             }
         }
-    //食物生成在非空白處或蛇的身體上 -> 重選
-    } while((gamestate->map[food_Y][food_X] != ' ') ||
-            (on_snake == true));
-    gamestate->map[food_Y][food_X] = 'F';
+    }
+
+    if(last_resort == true){
+        for(int y = 0; y < gamestate->height; ++y){
+            for(int x = 0; x < gamestate->width; ++x){
+                if(gamestate->map[y][x] == ' ' && is_on_snake(gamestate, x, y) == false){
+                    *out_x = x;
+                    *out_y = y;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void generate_food(GameState* gamestate){
+    int food_X, food_Y;
+    if(find_empty_cell(gamestate, &food_X, &food_Y, true, false)){
+        gamestate->map[food_Y][food_X] = 'F';
+    }
+}
+
+void generate_booster(GameState* gamestate){
+    //每次生成前先清除原本的道具
+    for(int y = 0; y <gamestate->height; ++y){
+        for(int x = 0; x < gamestate->width; ++x){
+            if(gamestate->map[y][x] == 'B')
+                gamestate->map[y][x] = ' ';
+        }
+    }
+
+    //道具生成
+    int booster_X, booster_Y;
+    if(find_empty_cell(gamestate, &booster_X, &booster_Y, false, false)){
+        gamestate->map[booster_Y][booster_X] = 'B';
+    }
 }
 
 void snakestate(GameState* gamestate, double frameInterval){
+    if(gamestate->slow_timer > 0.0){
+        gamestate->slow_timer -= frameInterval;
+        if(gamestate->slow_timer <= 0.0){
+            gamestate->slow_timer = 0.0;
+            gamestate->moveInterval = gamestate->base_moveInterval;
+        }
+    }else if(gamestate->speed_timer > 0.0){
+        gamestate->speed_timer -= frameInterval;
+        if(gamestate->speed_timer <= 0.0){
+            gamestate->speed_timer = 0.0;
+            gamestate->moveInterval = gamestate->base_moveInterval;
+        }
+    }
     gamestate->moveTimer += frameInterval; //累加距離上一幀經過的時間
     if(gamestate->moveTimer < gamestate->moveInterval) return; //若未達到設定的間隔門檻，就先不移動
-    gamestate->moveTimer = 0;
+    else gamestate->moveTimer = 0.0;
 
     //計算蛇頭下一步會到達的位置
     int nextX = gamestate->snakeX[0] + gamestate->x_movement;
@@ -257,18 +339,33 @@ void snakestate(GameState* gamestate, double frameInterval){
 
     //檢查是否撞牆
     if(nextX < 0 || nextX >= gamestate->width || nextY < 0 || nextY >= gamestate->height){
-        gamestate->is_game_over = true;
+        collision_and_life(gamestate, nextX, nextY);
         return;
     }
 
     //檢查是否撞到障礙物
     if(gamestate->map[nextY][nextX] == '#'){
-        gamestate->is_game_over = true;
+        collision_and_life(gamestate, nextX, nextY);
         return;
     }
 
     int tailX = gamestate->snakeX[gamestate->snake_length - 1];
     int tailY = gamestate->snakeY[gamestate->snake_length - 1];
+    int oldHeadX = gamestate->snakeX[0];
+    int oldHeadY = gamestate->snakeY[0];
+
+    if(gamestate->history_count < 64){
+        gamestate->historyX[gamestate->history_count] = oldHeadX;
+        gamestate->historyY[gamestate->history_count] = oldHeadY;
+        ++gamestate->history_count;
+    }else{
+        for(int i = 1; i < 64; ++i){
+            gamestate->historyX[i - 1] = gamestate->historyX[i];
+            gamestate->historyY[i - 1] = gamestate->historyY[i];
+        }
+        gamestate->historyX[63] = oldHeadX;
+        gamestate->historyY[63] = oldHeadY;
+    }
 
     //每節身體跟著前一節走
     for(int i = gamestate->snake_length - 1; i > 0; --i){
@@ -282,7 +379,7 @@ void snakestate(GameState* gamestate, double frameInterval){
     //檢查是否撞到自己身體
     for(int i = 1; i < gamestate->snake_length; ++i){
         if(gamestate->snakeX[0] == gamestate->snakeX[i] && gamestate->snakeY[0] == gamestate->snakeY[i]){
-            gamestate->is_game_over = true;
+            collision_and_life(gamestate, nextX, nextY);
             return;
         }
     }
@@ -294,7 +391,6 @@ void snakestate(GameState* gamestate, double frameInterval){
             gamestate->snakeY[gamestate->snake_length] = tailY;
             ++gamestate->snake_length;
 
-            //加分、檢查是否達到目標分數
             gamestate->current_score += gamestate->food_point;
             if(gamestate->current_score >= gamestate->target_score){
                 gamestate->is_game_win = true;
@@ -303,11 +399,148 @@ void snakestate(GameState* gamestate, double frameInterval){
 
             gamestate->map[nextY][nextX] = ' ';
             generate_food(gamestate);
+
+            // 45% 機率生成一顆道具
+            if(rand() % 100 < 45){
+                generate_booster(gamestate);
+            }
         }else{
             gamestate->is_game_over = true;
             return;
         }
     }
+
+    //吃到道具
+    if(gamestate->map[nextY][nextX] == 'B'){
+        gamestate->map[nextY][nextX] = ' ';
+        int roll = rand() % 3;
+
+        if(roll == 0){
+            gamestate->last_booster = Booster_Speed;
+            gamestate->speed_timer = 3.0;
+            gamestate->moveInterval = gamestate->base_moveInterval * 0.6;
+        }else if(roll == 1){
+            gamestate->last_booster = Booster_Size_Reducer;
+            gamestate->snake_length -= 2;
+            if(gamestate->snake_length < 3) gamestate->snake_length = 3;
+        }else{
+            gamestate->last_booster = Booster_Extra_Life;
+            if(gamestate->lives < 3) ++gamestate->lives;
+        }
+    }
+}
+
+void redirect(GameState* gamestate){
+    int headX = gamestate->snakeX[0];
+    int headY = gamestate->snakeY[0];
+    int dx = gamestate->x_movement;
+    int dy = gamestate->y_movement;
+
+    int candidate_dx[4];
+    int candidate_dy[4];
+
+    if(dx != 0){
+        //原本水平移動->轉向上/下(先挑往地圖中央靠的那一側)
+        int first_dy = (headY >= gamestate->height/2) ? -1 : 1;
+        candidate_dx[0] = 0;   candidate_dy[0] = first_dy;  //靠中央的 90 度
+        candidate_dx[1] = 0;   candidate_dy[1] = -first_dy; //另一 90 度
+        candidate_dx[2] = dx;  candidate_dy[2] = 0;         //原方向
+        candidate_dx[3] = -dx; candidate_dy[3] = 0;         //180 度掉頭
+    }else{
+        //原本垂直移動->轉向左/右(先挑往地圖中央靠的那一側)
+        int first_dx = (headX >= gamestate->width/2) ? -1 : 1;
+        candidate_dx[0] = first_dx;  candidate_dy[0] = 0;   //靠中央的 90 度
+        candidate_dx[1] = -first_dx; candidate_dy[1] = 0;   //另一 90 度
+        candidate_dx[2] = 0;         candidate_dy[2] = dy;  //原方向
+        candidate_dx[3] = 0;         candidate_dy[3] = -dy; //180 度掉頭
+    }
+
+    //看哪個候選方向可行
+    for(int i = 0; i < 4; ++i){
+        int nextX = headX + candidate_dx[i];
+        int nextY = headY + candidate_dy[i];
+        
+        if(nextX >= 0 && nextX < gamestate->width &&
+           nextY >= 0 && nextY < gamestate->height &&
+           gamestate->map[nextY][nextX] != '#' &&
+           is_on_snake(gamestate, nextX, nextY) == false){
+            gamestate->x_movement = candidate_dx[i];
+            gamestate->y_movement = candidate_dy[i];
+            return;
+        }
+    }
+
+    //四個方向都不行->退回前 3 格
+    rewind_snake(gamestate, 3);
+}
+
+void rewind_snake(GameState* gamestate, int backsteps){
+    int actual_backsteps = backsteps;
+    if(backsteps > gamestate->history_count)
+        actual_backsteps = gamestate->history_count;
+
+    int head = gamestate->history_count - actual_backsteps; //退回後，蛇頭在歷史陣列中的位置
+
+    //先把能對齊歷史軌跡的節數填好
+    int placed = 0;
+    for(int i = 0; i < gamestate->snake_length; ++i){
+        int history_index = head - i; //蛇每節身體在歷史陣列中的位置
+        if(history_index < 0) break;
+        gamestate->snakeX[i] = gamestate->historyX[history_index];
+        gamestate->snakeY[i] = gamestate->historyY[history_index];
+        ++placed;
+    }
+
+    //剩餘的往目前移動的反方向接回去
+    for(int i = placed; i <gamestate->snake_length; ++i){
+        int prevX = gamestate->snakeX[i - 1];
+        int prevY = gamestate->snakeY[i - 1];
+        int candidateX = prevX - gamestate->x_movement;
+        int candidateY = prevY - gamestate->y_movement;
+
+        if(candidateX >= 0 && candidateX < gamestate->width &&
+           candidateY >= 0 && candidateY < gamestate->height){
+            gamestate->snakeX[i] = candidateX;
+            gamestate->snakeY[i] = candidateY;
+        }else{
+            gamestate->snakeX[i] = prevX;
+            gamestate->snakeY[i] = prevY;
+        }
+    }
+    gamestate->history_count = head;
+}
+
+void collision_and_life(GameState* gamestate, int nextX, int nextY){
+    if(gamestate->lives > 0){
+        --gamestate->lives;
+
+        if(nextX < 0 || nextX >= gamestate->width ||
+           nextY < 0 || nextY >= gamestate->height){
+            if(nextX < 0) gamestate->snakeX[0] = 0;
+            else if(nextX >= gamestate->width) gamestate->snakeX[0] = gamestate->width - 1;
+            if(nextY < 0) gamestate->snakeY[0] = 0;
+            else if(nextY >= gamestate->height) gamestate->snakeY[0] = gamestate->height - 1;
+            redirect(gamestate);
+            gamestate->history_count = 0;
+        }else if(gamestate->map[nextY][nextX] == '#'){
+            gamestate->map[nextY][nextX] = ' ';
+            rewind_snake(gamestate, 3);
+            gamestate->history_count = 0;
+        }else{
+            rewind_snake(gamestate, 3);
+            gamestate->history_count = 0;
+            redirect(gamestate);
+        }
+        
+        //扣命後->長度縮短 1 、給予 2 秒減速
+        if(gamestate->snake_length > 3) --gamestate->snake_length;
+        gamestate->speed_timer = 0.0;
+        gamestate->slow_timer = 2.0;
+        gamestate->moveInterval = gamestate->base_moveInterval * 1.6;
+        gamestate->moveTimer = 0.0;
+        return;
+    }
+    gamestate->is_game_over = true;
 }
 
 //用 WSAD 鍵控制上下左右，並防止 180 度轉向
@@ -334,13 +567,17 @@ void game_drawing(GameState* gamestate){
                       CELL_SIZE, CELL_SIZE, c);
     }
 
-    //畫出障礙物、食物
+    //畫出障礙物、食物、道具
     for(int y = 0; y < gamestate->height; ++y){
         for(int x = 0; x < gamestate->width; ++x){
+            int posX = x * CELL_SIZE;
+            int posY = gamestate->hud_height + y * CELL_SIZE;
             if(gamestate->map[y][x] == '#')
-                DrawRectangle(x*CELL_SIZE, gamestate->hud_height + y*CELL_SIZE, CELL_SIZE, CELL_SIZE, BLACK);
+                DrawRectangle(posX, posY, CELL_SIZE, CELL_SIZE, BLACK);
             else if(gamestate->map[y][x] == 'F')
-                DrawRectangle(x*CELL_SIZE, gamestate->hud_height + y*CELL_SIZE, CELL_SIZE, CELL_SIZE, RED);
+                DrawCircle(posX+CELL_SIZE/2, posY+CELL_SIZE/2, CELL_SIZE*0.45, RED);
+            else if(gamestate->map[y][x] == 'B')
+                DrawCircle(posX+CELL_SIZE/2, posY+CELL_SIZE/2, CELL_SIZE*0.45, BLUE);
         }
     }
 
