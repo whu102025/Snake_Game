@@ -51,7 +51,9 @@ bool snake_capacity_check(GameState* gamestate, int needed);
 int hud_height_calculation(int height, int width);
 void initialize_game(GameState* gamestate, int hud_height, int height, int width);
 bool is_on_snake(GameState* gamestate, int x, int y);
+int count_open_neighbor(GameState* gamestate, int x, int y);
 bool find_empty_cell(GameState* gamestate, int* out_x, int* out_y, bool last_resort, bool avoid_safe_zone);
+void ensure_food_access(GameState* gamestate, int x, int y);
 void generate_food(GameState* gamestate);
 void generate_booster(GameState* gamestate);
 void snakestate(GameState* gamestate, double frameInterval);
@@ -260,9 +262,27 @@ bool is_on_snake(GameState* gamestate, int x, int y){
     return false;
 }
 
+int count_open_neighbor(GameState* gamestate, int x, int y){
+    int dx[4] = {1, -1, 0, 0};
+    int dy[4] = {0, 0, 1, -1};
+    int open_neighbor_count = 0;
+
+    for(int i = 0; i < 4; ++i){
+        int nextX = x + dx[i];
+        int nextY = y + dy[i];
+        if(nextX >= 0 && nextX < gamestate->width &&
+           nextY >= 0 && nextY < gamestate->height &&
+           gamestate->map[nextY][nextX] != '#'){
+            ++open_neighbor_count;
+        }
+    }
+    return open_neighbor_count;
+}
+
 bool find_empty_cell(GameState* gamestate,
                      int* out_x, int* out_y,
                      bool last_resort, bool avoid_safe_zone){
+    
     int max_tries = gamestate->height * gamestate->width * 2;
 
     for(int attempt = 0; attempt < max_tries; ++attempt){
@@ -272,9 +292,11 @@ bool find_empty_cell(GameState* gamestate,
         if(gamestate->map[y][x] == ' ' && is_on_snake(gamestate, x, y) == false){
             if(!(avoid_safe_zone && (y == gamestate->height / 2 &&
                                      gamestate->width / 2 - 2 <= x && x <= gamestate->width / 2 + 3))){
-                *out_x = x;
-                *out_y = y;
-                return true;
+                if(count_open_neighbor(gamestate, x, y) >= 2){
+                    *out_x = x;
+                    *out_y = y;
+                    return true;
+                }
             }
         }
     }
@@ -293,10 +315,40 @@ bool find_empty_cell(GameState* gamestate,
     return false;
 }
 
+void ensure_food_access(GameState* gamestate, int x, int y){
+    int dx[4] = {1, -1, 0, 0};
+    int dy[4] = {0, 0, 1, -1};
+    int open_neighbor_count = 0;
+    int obstacle_X[4];
+    int obstacle_Y[4];
+    int obstacle_count = 0;
+
+    for(int i = 0; i < 4; ++i){
+        int nextX = x + dx[i];
+        int nextY = y + dy[i];
+        if(nextX >= 0 && nextX < gamestate->width &&
+            nextY >= 0 && nextY < gamestate->height){
+            if(gamestate->map[nextY][nextX] == '#'){
+                obstacle_X[obstacle_count] = nextX;
+                obstacle_Y[obstacle_count] = nextY;
+                ++obstacle_count;
+            }else{
+                ++open_neighbor_count;
+            }
+        }
+    }
+
+    for(int i = 0; i < obstacle_count && open_neighbor_count < 2; ++i){
+        gamestate->map[obstacle_Y[i]][obstacle_X[i]] = ' ';
+        ++open_neighbor_count;
+    }
+}
+
 void generate_food(GameState* gamestate){
     int food_X, food_Y;
     if(find_empty_cell(gamestate, &food_X, &food_Y, true, false)){
         gamestate->map[food_Y][food_X] = 'F';
+        ensure_food_access(gamestate, food_X, food_Y);
     }
 }
 
@@ -313,6 +365,7 @@ void generate_booster(GameState* gamestate){
     int booster_X, booster_Y;
     if(find_empty_cell(gamestate, &booster_X, &booster_Y, false, false)){
         gamestate->map[booster_Y][booster_X] = 'B';
+        ensure_food_access(gamestate, booster_X, booster_Y);
     }
 }
 
@@ -618,7 +671,7 @@ void game_drawing(GameState* gamestate){
         int button_font_size = (int)(min_side * 0.06f);
         if(button_font_size < 15) button_font_size = 15;
         else if(button_font_size < 20) button_font_size = 20;
-        
+
         int button_text_width = MeasureText("Restart", button_font_size);
         int button_text_X = (int) gamestate->restart_button.x + (gamestate->restart_button.width - button_text_width) / 2;
         int button_text_Y = (int) gamestate->restart_button.y + (gamestate->restart_button.height - button_font_size) / 2;
