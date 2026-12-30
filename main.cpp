@@ -239,7 +239,8 @@ void initialize_game(GameState* gamestate, int hud_height, int height, int width
     int screen_width = width * CELL_SIZE;
     int screen_height = height * CELL_SIZE;
 
-    int button_font_size = (int)(screen_width * 0.06f);
+    int min_side = (screen_width > screen_height) ? screen_height : screen_width;
+    int button_font_size = (int)(min_side * 0.06f);
     if(button_font_size < 15) button_font_size = 15;
     else if(button_font_size < 20) button_font_size = 20;
 
@@ -513,6 +514,10 @@ void rewind_snake(GameState* gamestate, int backsteps){
 void collision_and_life(GameState* gamestate, int nextX, int nextY){
     if(gamestate->lives > 0){
         --gamestate->lives;
+        if(gamestate->lives == 0){
+            gamestate->is_game_over = true;
+            return;
+        }
 
         if(nextX < 0 || nextX >= gamestate->width ||
            nextY < 0 || nextY >= gamestate->height){
@@ -540,7 +545,6 @@ void collision_and_life(GameState* gamestate, int nextX, int nextY){
         gamestate->moveTimer = 0.0;
         return;
     }
-    gamestate->is_game_over = true;
 }
 
 //用 WSAD 鍵控制上下左右，並防止 180 度轉向
@@ -583,12 +587,20 @@ void game_drawing(GameState* gamestate){
 
     if(gamestate->is_game_over == true || gamestate->is_game_win == true){
         //畫出 "Game Over!" 或 "You Win!"
-        int title_font_size = (int)(screen_width * 0.13f);
+        int min_side = (screen_width > screen_height) ? screen_height : screen_width;
+        int title_font_size = (int)(min_side * 0.13f);
         if(title_font_size < 23) title_font_size = 23;
         else if(title_font_size < 28) title_font_size = 28;
 
         const char *title = (gamestate->is_game_win == true) ? "You Win!" : "Game Over!";
         Color title_color = (gamestate->is_game_win == true) ? GOLD : RED;
+
+        int padding = (int)(screen_width * 0.03f);
+        if(padding < 6) padding = 6;
+        else if(padding > 16) padding = 16;
+        
+        while(title_font_size > 15 && MeasureText(title, title_font_size) > screen_width-padding*2)
+            -- title_font_size;
 
         int title_width = MeasureText(title, title_font_size);
         int title_X = (screen_width - title_width) / 2;
@@ -603,9 +615,10 @@ void game_drawing(GameState* gamestate){
         DrawRectangleRec(gamestate->restart_button, DARKGRAY);
         DrawRectangleLinesEx(gamestate->restart_button, 2, WHITE);
 
-        int button_font_size = (int)(screen_width * 0.06f);
+        int button_font_size = (int)(min_side * 0.06f);
         if(button_font_size < 15) button_font_size = 15;
         else if(button_font_size < 20) button_font_size = 20;
+        
         int button_text_width = MeasureText("Restart", button_font_size);
         int button_text_X = (int) gamestate->restart_button.x + (gamestate->restart_button.width - button_text_width) / 2;
         int button_text_Y = (int) gamestate->restart_button.y + (gamestate->restart_button.height - button_font_size) / 2;
@@ -618,8 +631,52 @@ void hud_drawing(GameState* gamestate, int screen_width){
     DrawLine(0, gamestate->hud_height-1, screen_width, gamestate->hud_height-1, WHITE);
 
     char hud_text[64];
+    char sample_text[64];
+    const char* label = NULL;
+    double timer = 0.0;
+
+    if(gamestate->slow_timer > 0.0){
+        label = "Slow";
+        timer = gamestate->slow_timer;
+    }else if(gamestate->speed_timer > 0.0){
+        label = "Speed";
+        timer = gamestate->speed_timer;
+    }
+
+    if(screen_width < 360){
+        if(label != NULL){
+            snprintf(hud_text, sizeof(hud_text), "Score:%d/%d  HP:%d  %s:%.0f",
+                     gamestate->current_score, gamestate->target_score, gamestate->lives, label, timer);
+        }else{
+            snprintf(hud_text, sizeof(hud_text), "Score:%d/%d  HP:%d",
+                     gamestate->current_score, gamestate->target_score, gamestate->lives);
+        }
+        snprintf(sample_text, sizeof(sample_text), "Score:%d/%d  HP:%d  Speed:0",
+                 gamestate->target_score, gamestate->target_score, gamestate->lives);
+    }else{
+        if(label != NULL){
+            snprintf(hud_text, sizeof(hud_text), "Score: %04d/%04d  HP: %d  %s: %.1fs",
+                 gamestate->current_score, gamestate->target_score, gamestate->lives, label, timer);
+        }else{
+            snprintf(hud_text, sizeof(hud_text), "Score: %04d/%04d  HP: %d",
+                 gamestate->current_score, gamestate->target_score, gamestate->lives);
+        }
+        snprintf(sample_text, sizeof(sample_text), "Score: %04d/%04d  HP: %d  Speed: 0.0s",
+                 gamestate->target_score, gamestate->target_score, gamestate->lives);
+    }
+
+    int padding = (int)(screen_width * 0.03f);
+    if(padding < 6) padding = 6;
+    else if(padding > 16) padding = 16;
+    int max_text_width = screen_width - padding * 2;
+
     int hud_font_size = (int)(gamestate->hud_height * 0.45f);
+    int max_height = gamestate->hud_height - 6;
+    if(hud_font_size > max_height) hud_font_size = max_height;
     if(hud_font_size < 14) hud_font_size = 14;
-    snprintf(hud_text, sizeof(hud_text), "Score: %04d/%04d", gamestate->current_score, gamestate->target_score);
-    DrawText(hud_text, 10, (gamestate->hud_height - hud_font_size) / 2, hud_font_size, WHITE);
+
+    while(hud_font_size > 6 && MeasureText(sample_text, hud_font_size) > max_text_width)
+        --hud_font_size;
+
+    DrawText(hud_text, padding, (gamestate->hud_height - hud_font_size) / 2, hud_font_size, WHITE);
 }
