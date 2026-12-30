@@ -6,6 +6,15 @@
 
 #define CELL_SIZE 30
 
+typedef struct{
+    int height; //目前選擇的地圖高度
+    int width; //目前選擇的地圖寬度
+    bool confirmed;
+    Rectangle height_minus, height_plus;
+    Rectangle width_minus, width_plus;
+    Rectangle confirm_button;
+} SizeSelectUI;
+
 typedef enum{
     Booster_None = 0,
     Booster_Speed,
@@ -45,6 +54,8 @@ typedef struct{
     Rectangle restart_button;
 } GameState;
 
+void draw_button(Rectangle r, char* label, Color fill);
+bool map_size_setting(int* out_height, int* out_width);
 char** map_create(int height, int width);
 void map_free(int height, char** map);
 bool snake_malloc(GameState* gamestate, int capacity);
@@ -69,14 +80,11 @@ void hud_drawing(GameState* gamestate, int screen_width);
 int main(void) {
     srand(time(0));
 
-    //詢問玩家地圖的長與寬，小於5重問
+    //開啟 Raylib 尺寸設定視窗
     int height = 0, width = 0;
-    while(height < 5 || width < 5){
-        printf("Enter map height and width(min 5): \n");
-        scanf("%d%d", &height, &width);
-    }
+    if(map_size_setting(&height, &width) == false) return 0;
 
-    //開啟 Raylib 視窗
+    //開啟 Raylib 正式遊戲視窗
     int hud_height = hud_height_calculation(height, width);
     InitWindow(width * CELL_SIZE, height * CELL_SIZE + hud_height, "Snake Game");
     SetTargetFPS(60); //每秒更新 60 幀
@@ -113,6 +121,113 @@ int main(void) {
     map_free(gamestate.height, gamestate.map); //還記憶體
     CloseWindow(); //關閉 Raylib 視窗
     return 0;
+}
+
+//畫矩形並將文字至中
+void draw_button(Rectangle r, const char* label, Color fill){
+    DrawRectangleRec(r, fill);
+    DrawRectangleLinesEx(r, 2, WHITE);
+    int font_size = (int)(r.height * 0.55f);
+    DrawText(label, 
+             (int)(r.x + (r.width - (MeasureText(label, font_size)))/2.0f),
+             (int)(r.y + (r.height - font_size)/2.0f),
+             font_size, WHITE);
+}
+
+bool map_size_setting(int* out_height, int* out_width){
+    InitWindow(640, 420, "Snake Game - Map Size");
+    SetTargetFPS(60);
+
+    float font = 30.0f; //標題文字大小
+    float button_size = font * 1.8f; // -/+按鈕邊長
+    float gap = font * 0.5f; // -/+按鈕 和 數值 的間距
+    float value_width = font * 2.8f; // 夾在-/+按鈕之間的數值顯示區寬度
+    float margin_x = font * 3.0f; //左右邊界留白
+
+    //數值控制區([-][數值][+])每個部件的 x 座標
+    float group_width = button_size * 2.0f + gap * 2.0f + value_width;
+    float minus_x = 640 - margin_x - group_width;
+    float value_x = minus_x + button_size + gap;
+    float plus_x = value_x + value_width + gap;
+
+    //垂直排列
+    float title_y = font * 1.4f;
+    float height_row_y = title_y + font * 2.6f;
+    float width_row_y = height_row_y + button_size + font * 0.9f;
+    float confirm_width = 640 / 3.0f;
+    float confirm_height = button_size + font * 0.3f;
+    float confirm_x = (640 - confirm_width) / 2.0f;
+    float confirm_y = width_row_y + button_size + font * 1.3f;
+
+    SizeSelectUI ui = {
+        .height = 15,
+        .width = 15,
+        .confirmed = false,
+        .height_minus = (Rectangle){minus_x, height_row_y, button_size, button_size},
+        .height_plus  = (Rectangle){plus_x,  height_row_y, button_size, button_size},
+        .width_minus  = (Rectangle){minus_x, width_row_y,  button_size, button_size},
+        .width_plus   = (Rectangle){plus_x,  width_row_y,  button_size, button_size},
+        .confirm_button = (Rectangle){confirm_x, confirm_y, confirm_width, confirm_height}
+    };
+
+    while(!WindowShouldClose() && ui.confirmed == false){
+        //調整高度(5~35)
+        if((CheckCollisionPointRec(GetMousePosition(), ui.height_minus) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ||
+            IsKeyPressed(KEY_DOWN)){
+            if(ui.height > 5) --ui.height;
+        }
+        if((CheckCollisionPointRec(GetMousePosition(), ui.height_plus) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ||
+            IsKeyPressed(KEY_UP)){
+            if(ui.height < 35) ++ui.height;
+        }
+        //調整寬度(5~45)
+        if((CheckCollisionPointRec(GetMousePosition(), ui.width_minus) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ||
+            IsKeyPressed(KEY_LEFT)){
+            if(ui.width > 5) --ui.width;
+        }
+        if((CheckCollisionPointRec(GetMousePosition(), ui.width_plus) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ||
+            IsKeyPressed(KEY_RIGHT)){
+            if(ui.width < 45) ++ui.width;
+        }
+
+        if((CheckCollisionPointRec(GetMousePosition(), ui.confirm_button) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ||
+            IsKeyPressed(KEY_ENTER)){
+            ui.confirmed = true;
+        }
+
+        BeginDrawing();
+            ClearBackground((Color){32, 48, 38, 255});
+            const char* title = "Select Map Size (Min: 5)";
+            DrawText(title, (640 - MeasureText(title, (int)font))/2, (int)title_y, (int)font, RAYWHITE);
+
+            int label_font = (int)(font * 0.93f);
+            // Height 列
+            int label_height_y = (int)(height_row_y + (button_size - label_font)/2.0f);
+            int height_value_y = (int)(height_row_y + (button_size - font)/2.0f);
+            const char* height_value = TextFormat("%d", ui.height);
+            DrawText("Height:", (int)margin_x, label_height_y, label_font, LIGHTGRAY);
+            DrawText(height_value, (int)(value_x + (value_width - MeasureText(height_value, (int)font))/2.0f), height_value_y, (int)font, YELLOW);
+            draw_button(ui.height_minus, "-", DARKGRAY);
+            draw_button(ui.height_plus,  "+", DARKGRAY);
+            // Width 列
+            int label_width_y = (int)(width_row_y + (button_size - label_font)/2.0f);
+            int width_value_y = (int)(width_row_y + (button_size - font)/2.0f);
+            const char* width_value = TextFormat("%d", ui.width);
+            DrawText("Width:", (int)margin_x, label_width_y, label_font, LIGHTGRAY);
+            DrawText(width_value, (int)(value_x + (value_width - MeasureText(width_value, (int)font))/2.0f), width_value_y, (int)font, YELLOW);
+            draw_button(ui.width_minus, "-", DARKGRAY);
+            draw_button(ui.width_plus,  "+", DARKGRAY);
+
+            //確認按鈕
+            draw_button(ui.confirm_button, "Confirm", (Color){20, 110, 55, 255});
+        EndDrawing();
+    }
+    CloseWindow();
+    if(ui.confirmed == true){
+        *out_height = ui.height;
+        *out_width = ui.width;
+    }
+    return ui.confirmed;
 }
 
 char** map_create(int height, int width){
