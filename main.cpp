@@ -48,6 +48,7 @@ typedef struct{
     double base_moveInterval; //(原本)蛇每走一步要等多久
     double moveInterval; //(加速後)蛇每走一步要等多久
     bool is_game_start;
+    bool is_paused;
     bool is_game_over;
     bool is_game_win;
     bool should_exit;
@@ -104,8 +105,21 @@ int main(void) {
             }
         }
         else if(gamestate.is_game_over == false && gamestate.is_game_win == false){
-            navigation_control(&gamestate);
-            snakestate(&gamestate, frameInterval);
+            if(IsKeyPressed(KEY_P)){
+                if(gamestate.is_paused == false){
+                    //進入暫停，每次暫停扣 10 分
+                    gamestate.is_paused = true;
+                    gamestate.current_score -= 10;
+                    if(gamestate.current_score < 0) gamestate.current_score = 0;
+                }else{
+                    //解除暫停
+                    gamestate.is_paused = false;
+                }
+            }
+            if(gamestate.is_paused == false){
+                navigation_control(&gamestate);
+                snakestate(&gamestate, frameInterval);
+            }
         }else{
             if((CheckCollisionPointRec(GetMousePosition(), gamestate.restart_button) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ||
                 IsKeyPressed(KEY_R)){
@@ -307,6 +321,7 @@ void initialize_game(GameState* gamestate, int hud_height, int height, int width
     gamestate->height = height;
     gamestate->width = width;
     gamestate->is_game_start = false;
+    gamestate->is_paused = false;
     gamestate->is_game_over = false;
     gamestate->is_game_win = false;
     gamestate->should_exit = false;
@@ -753,14 +768,11 @@ void collision_and_life(GameState* gamestate, int nextX, int nextY){
             if(nextY < 0) gamestate->snakeY[0] = 0;
             else if(nextY >= gamestate->height) gamestate->snakeY[0] = gamestate->height - 1;
             redirect(gamestate);
-            gamestate->history_count = 0;
         }else if(gamestate->map[nextY][nextX] == '#'){
             gamestate->map[nextY][nextX] = ' ';
             rewind_snake(gamestate, 3);
-            gamestate->history_count = 0;
         }else{
             rewind_snake(gamestate, 3);
-            gamestate->history_count = 0;
             redirect(gamestate);
         }
         
@@ -810,6 +822,58 @@ void game_drawing(GameState* gamestate){
             else if(gamestate->map[y][x] == 'B')
                 DrawCircle(posX+CELL_SIZE/2, posY+CELL_SIZE/2, CELL_SIZE*0.45, BLUE);
         }
+    }
+
+    //畫出暫停遮罩
+    if(gamestate->is_game_start == true && gamestate->is_game_over == false &&
+       gamestate->is_game_win == false && gamestate->is_paused == true){
+        DrawRectangle(0, gamestate->hud_height, screen_width, screen_height, (Color){0, 0, 0, 140});
+
+        const char* pause_title = "PAUSED";
+        const char* pause_sub1 = "Press P to resume";
+        const char* pause_sub2 = "(-10 points per pause).";
+
+        int min_side = (screen_width > screen_height) ? screen_height : screen_width;
+        int padding = (int)(screen_width * 0.03f);
+        if(padding < 6) padding = 6;
+        else if(padding > 16) padding = 16;
+
+        int title_font_size = (int)(min_side * 0.12f);
+        if(title_font_size < 18) title_font_size = 18;
+        while(title_font_size > 12 && MeasureText(pause_title, title_font_size) > screen_width - padding*2)
+            --title_font_size;
+
+        int sub_font_size = (int)(title_font_size * 0.45f);
+        if(sub_font_size < 12) sub_font_size = 12;
+        while((sub_font_size > 8) && ( 
+              (MeasureText(pause_sub1, sub_font_size) > screen_width - padding*2) ||
+               MeasureText(pause_sub2, sub_font_size) > screen_width - padding*2))
+            --sub_font_size;
+
+        int gap_title = (int)(min_side * 0.03f);
+        if(gap_title < 6) gap_title = 6;
+        else if(gap_title > 20) gap_title = 20;
+
+        int gap_sub = (int)(sub_font_size * 0.35f);
+        if(gap_sub < 3) gap_sub = 3;
+        else if(gap_sub > 10) gap_sub = 10;
+
+        int total_block_height = title_font_size + gap_title + sub_font_size*2 +gap_sub;
+
+        int title_X = (screen_width - MeasureText(pause_title, title_font_size)) / 2;
+        int title_Y = gamestate->hud_height + (screen_height - total_block_height)/2;
+        int bold = (title_font_size >= 40) ? 2 : 1;
+        DrawText(pause_title, title_X,        title_Y,        title_font_size, YELLOW);
+        DrawText(pause_title, title_X + bold, title_Y,        title_font_size, YELLOW);
+        DrawText(pause_title, title_X,        title_Y + bold, title_font_size, YELLOW);
+        DrawText(pause_title, title_X + bold, title_Y + bold, title_font_size, YELLOW);
+
+        int sub1_x = (screen_width - MeasureText(pause_sub1, sub_font_size))/2;
+        int sub1_y = title_Y + title_font_size + gap_title;
+        DrawText(pause_sub1, sub1_x, sub1_y, sub_font_size, RAYWHITE);
+        int sub2_x = (screen_width - MeasureText(pause_sub2, sub_font_size))/2;
+        int sub2_y = sub1_y + sub_font_size + gap_sub;
+        DrawText(pause_sub2, sub2_x, sub2_y, sub_font_size, RAYWHITE);
     }
 
     if(gamestate->is_game_start == false || gamestate->is_game_over == true || gamestate->is_game_win == true){
