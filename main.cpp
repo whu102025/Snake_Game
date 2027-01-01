@@ -55,17 +55,20 @@ typedef struct{
     Rectangle start_button, restart_button, exit_button;
 } GameState;
 
-void draw_button(Rectangle r, const char* label, Color fill);
+void draw_button(Rectangle r, const char* label, Color fill, Color text_color, int font_size);
 bool map_size_setting(int* out_height, int* out_width);
 char** map_create(int height, int width);
-void map_free(int height, char** map);
+void map_free(int height, char*** map_ptr);
 bool snake_malloc(GameState* gamestate, int capacity);
 void snake_free(GameState* gamestate);
 bool snake_capacity_check(GameState* gamestate, int needed);
 int hud_height_calculation(int height, int width);
 void level_setting(GameState* gamestate);
 void initialize_game(GameState* gamestate, int hud_height, int height, int width);
+int get_font_size(const char* label, int screen_width, int screen_height, int mode);
 bool is_on_snake(GameState* gamestate, int x, int y);
+bool is_in_bounds(GameState* gamestate, int x, int y);
+bool is_walkable_cell(GameState* gamestate, int x, int y);
 int count_open_neighbor(GameState* gamestate, int x, int y);
 bool find_empty_cell(GameState* gamestate, int* out_x, int* out_y, bool last_resort, bool avoid_safe_zone);
 void ensure_food_access(GameState* gamestate, int x, int y);
@@ -77,6 +80,7 @@ void rewind_snake(GameState* gamestate, int backsteps);
 void collision_and_life(GameState* gamestate, int nextX, int nextY);
 void navigation_control(GameState* gamestate);
 void game_drawing(GameState* gamestate);
+void draw_text_bold(const char* text, int x, int y, int font_size, Color color);
 void hud_drawing(GameState* gamestate, int screen_width);
 
 int main(void) {
@@ -127,7 +131,7 @@ int main(void) {
             if((CheckCollisionPointRec(GetMousePosition(), gamestate.restart_button) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ||
                 IsKeyPressed(KEY_R)){
                 snake_free(&gamestate);
-                map_free(gamestate.height, gamestate.map);
+                map_free(gamestate.height, &gamestate.map);
                 initialize_game(&gamestate, hud_height, height, width);
             }else if((CheckCollisionPointRec(GetMousePosition(), gamestate.exit_button) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ||
                 IsKeyPressed(KEY_Q)){
@@ -140,20 +144,20 @@ int main(void) {
         EndDrawing();
     }
     snake_free(&gamestate);
-    map_free(gamestate.height, gamestate.map); //還記憶體
+    map_free(gamestate.height, &gamestate.map); //還記憶體
     CloseWindow(); //關閉 Raylib 視窗
     return 0;
 }
 
 //畫矩形並將文字至中
-void draw_button(Rectangle r, const char* label, Color fill){
+void draw_button(Rectangle r, const char* label, Color fill, Color text_color, int font_size){
     DrawRectangleRec(r, fill);
     DrawRectangleLinesEx(r, 2, WHITE);
-    int font_size = (int)(r.height * 0.55f);
+    if(font_size == 0) font_size = (int)(r.height * 0.55f);
     DrawText(label, 
              (int)(r.x + (r.width - (MeasureText(label, font_size)))/2.0f),
              (int)(r.y + (r.height - font_size)/2.0f),
-             font_size, WHITE);
+             font_size, text_color);
 }
 
 bool map_size_setting(int* out_height, int* out_width){
@@ -229,19 +233,19 @@ bool map_size_setting(int* out_height, int* out_width){
             const char* height_value = TextFormat("%d", ui.height);
             DrawText("Height:", (int)margin_x, label_height_y, label_font, LIGHTGRAY);
             DrawText(height_value, (int)(value_x + (value_width - MeasureText(height_value, (int)font))/2.0f), height_value_y, (int)font, YELLOW);
-            draw_button(ui.height_minus, "-", DARKGRAY);
-            draw_button(ui.height_plus,  "+", DARKGRAY);
+            draw_button(ui.height_minus, "-", DARKGRAY, WHITE, 0);
+            draw_button(ui.height_plus,  "+", DARKGRAY, WHITE, 0);
             // Width 列
             int label_width_y = (int)(width_row_y + (button_size - label_font)/2.0f);
             int width_value_y = (int)(width_row_y + (button_size - font)/2.0f);
             const char* width_value = TextFormat("%d", ui.width);
             DrawText("Width:", (int)margin_x, label_width_y, label_font, LIGHTGRAY);
             DrawText(width_value, (int)(value_x + (value_width - MeasureText(width_value, (int)font))/2.0f), width_value_y, (int)font, YELLOW);
-            draw_button(ui.width_minus, "-", DARKGRAY);
-            draw_button(ui.width_plus,  "+", DARKGRAY);
+            draw_button(ui.width_minus, "-", DARKGRAY, WHITE, 0);
+            draw_button(ui.width_plus,  "+", DARKGRAY, WHITE, 0);
 
             //確認按鈕
-            draw_button(ui.confirm_button, "Confirm", (Color){20, 110, 55, 255});
+            draw_button(ui.confirm_button, "Confirm", (Color){20, 110, 55, 255}, WHITE, 0);
         EndDrawing();
     }
     CloseWindow();
@@ -254,8 +258,17 @@ bool map_size_setting(int* out_height, int* out_width){
 
 char** map_create(int height, int width){
     char** map = (char**)malloc(height * sizeof(char*)); //配置 height 列的指標空間
+    if(map == NULL) return NULL;
+
     for(int y = 0; y < height; ++y){
         map[y] = (char*)malloc(width*sizeof(char)); //為每一列配置 width 格的字元空間
+        if(map[y] == NULL){
+            //只釋放目前已經成功配置的那幾列
+            for(int prev = 0; prev < y; ++prev)
+                free(map[prev]);
+            free(map);
+            return NULL;
+        }
         for(int x = 0; x < width; ++x){
             map[y][x] = ' '; //將每一格設為空白
         }
@@ -263,11 +276,15 @@ char** map_create(int height, int width){
     return map;
 }
 
-void map_free(int height, char** map){
+void map_free(int height, char*** map_ptr){
+    if(map_ptr == NULL || *map_ptr == NULL) return;
+
+    char** map = *map_ptr;
     for(int y = 0; y < height; ++y){
         free(map[y]);
     }
     free(map);
+    *map_ptr = NULL;
 }
 
 bool snake_malloc(GameState* gamestate, int capacity){
@@ -415,8 +432,7 @@ void initialize_game(GameState* gamestate, int hud_height, int height, int width
     }
     //配置蛇座標的初始容量
     if(snake_malloc(gamestate, height * width) == false){
-        map_free(height, gamestate->map);
-        gamestate->map = NULL;
+        map_free(height, &gamestate->map);
         gamestate->is_game_over = true;
         return;
     }
@@ -469,76 +485,104 @@ void initialize_game(GameState* gamestate, int hud_height, int height, int width
     const char* label[3] = {"Start", "Restart", "Exit"};
 
     for(int i = 0; i < 3; ++i){
-        int padding = (int)(screen_width * 0.1f);
-        if(padding < 12) padding = 12;
-        else if(padding > 60) padding = 60;
-        int max_button_width = screen_width - padding*2;
-        if(max_button_width < 40) max_button_width = 40;
+        const char* size_label = (i == 0) ? label[0] : "Restart";
+        int mode = (i == 0) ? 0 : 1;
+        button_font_size = get_font_size(size_label, screen_width, screen_height, mode);
 
-        if(i == 0){
-            button_font_size = (int)(screen_width * 0.09f);
-            if(button_font_size < 20) button_font_size = 20;
-            else if(button_font_size < 25) button_font_size = 25;
-            else if(button_font_size > 60) button_font_size = 60;
-
-            int max_button_height = (int)(screen_height * 0.45f);
-            if(max_button_height < 24) max_button_height = 24;
-            while(button_font_size > 12 && (
-                  MeasureText(label[i], button_font_size) + button_font_size*1.2f > max_button_width||
-                  button_font_size * 1.6f > max_button_height))
-                --button_font_size;
-            
+        if(i == 0)
             button_Y[i] = hud_height + (screen_height / 2.0f - (button_font_size * 1.6f) / 2.0f);
-        }else{
-            button_font_size = (int)(screen_width * 0.06f);
-            if(button_font_size < 15) button_font_size = 15;
-            else if(button_font_size < 20) button_font_size = 20;
-            else if(button_font_size > 44) button_font_size = 44;
-
-            int max_button_height = (int)(screen_height * 0.28f);
-            if(max_button_height < 22) max_button_height = 22;
-            while(button_font_size > 10 && (
-                  MeasureText("Restart", button_font_size) + button_font_size*1.2f > max_button_width*0.48f||
-                  button_font_size * 1.6f > max_button_height))
-                --button_font_size;
-
+        else
             button_Y[i] = hud_height + screen_height/2 + gamestate->height*0.9f; 
-        }
+
         button_height[i] = button_font_size * 1.6f;
         button_width[i] = MeasureText(label[i], button_font_size) + button_font_size * 1.2f;
     }
-        //Start 置中
-        float start_X = (screen_width - button_width[0]) / 2.0f;
-        gamestate->start_button = (Rectangle){start_X, button_Y[0], button_width[0], button_height[0]};
-        
-        //Restart, Exit
-        float gap = screen_width * 0.04f;
-        if(gap < 6.0f) gap = 6.0f;
-        else if(gap > 24.0f) gap = 24.0f;
+    //Start 置中
+    float start_X = (screen_width - button_width[0]) / 2.0f;
+    gamestate->start_button = (Rectangle){start_X, button_Y[0], button_width[0], button_height[0]};
+    
+    //Restart, Exit
+    float gap = screen_width * 0.04f;
+    if(gap < 6.0f) gap = 6.0f;
+    else if(gap > 24.0f) gap = 24.0f;
 
-        float max_pair_width = screen_width - 8.0f * 2;
-        float pair_width = button_width[1] + gap + button_width[2];
-        if(pair_width > max_pair_width){
-            gap = max_pair_width - (button_width[1] + button_width[2]);
-        }
-        if(gap < 0.0f){
-            //並排放不下 -> 改 Exit 放在 Restart 下方
-            float vertical_gap = button_height[1] * 0.25f;
-            if(vertical_gap < 4.0f) vertical_gap = 4.0f;
-            else if(vertical_gap > 12.0f) vertical_gap = 12.0f;
+    float max_pair_width = screen_width - 8.0f * 2;
+    float pair_width = button_width[1] + gap + button_width[2];
+    if(pair_width > max_pair_width){
+        gap = max_pair_width - (button_width[1] + button_width[2]);
+    }
+    if(gap < 0.0f){
+        //並排放不下 -> 改 Exit 放在 Restart 下方
+        float vertical_gap = button_height[1] * 0.25f;
+        if(vertical_gap < 4.0f) vertical_gap = 4.0f;
+        else if(vertical_gap > 12.0f) vertical_gap = 12.0f;
 
-            float restart_X = (screen_width - button_width[1]) / 2.0f;
-            float exit_X = (screen_width - button_width[2]) / 2.0f;
-            float exit_Y = button_Y[1] + button_height[1] + vertical_gap;
+        float restart_X = (screen_width - button_width[1]) / 2.0f;
+        float exit_X = (screen_width - button_width[2]) / 2.0f;
+        float exit_Y = button_Y[1] + button_height[1] + vertical_gap;
 
-            gamestate->restart_button =  (Rectangle){restart_X, button_Y[1], button_width[1], button_height[1]};
-            gamestate->exit_button =  (Rectangle){exit_X, exit_Y, button_width[2], button_height[2]};
-        }else{
-            //並排置中
-            float pair_X = (screen_width - pair_width) / 2.0f;
-            gamestate->restart_button =  (Rectangle){pair_X, button_Y[1], button_width[1], button_height[1]};
-            gamestate->exit_button =  (Rectangle){pair_X+button_width[1]+gap, button_Y[2], button_width[2], button_height[2]};
-        }
+        gamestate->restart_button =  (Rectangle){restart_X, button_Y[1], button_width[1], button_height[1]};
+        gamestate->exit_button =  (Rectangle){exit_X, exit_Y, button_width[2], button_height[2]};
+    }else{
+        //並排置中
+        float pair_X = (screen_width - pair_width) / 2.0f;
+        gamestate->restart_button =  (Rectangle){pair_X, button_Y[1], button_width[1], button_height[1]};
+        gamestate->exit_button =  (Rectangle){pair_X+button_width[1]+gap, button_Y[2], button_width[2], button_height[2]};
+    }
+}
+
+int get_font_size(const char* label, int screen_width, int screen_height, int mode){
+    int padding = (int)(screen_width * 0.1f);
+    if(padding < 12) padding = 12;
+    else if(padding > 60) padding = 60;
+
+    int max_width = screen_width - padding*2;
+    if(max_width < 40) max_width = 40;
+
+    int font_size, min_size, max_size, floor_min;
+    float max_hight_ratio, min_height;
+
+    if(mode == 0){ // Start 按鈕
+        max_hight_ratio = 0.45f;
+        min_height = 24.0f;
+        font_size = (int)(screen_width * 0.09f);
+        min_size = 20;
+        max_size = 60;
+        floor_min = 12;
+    }else if(mode == 1){ // Restart/Exit 按鈕
+        max_width = (int)(max_width * 0.48f);
+        max_hight_ratio = 0.28f;
+        min_height = 22.0f;
+        font_size = (int)(screen_width * 0.06f);
+        min_size = 15;
+        max_size = 44;
+        floor_min = 10;
+    }else{ // "Game Over!" / "You Win!"
+        max_hight_ratio = 0.42f;
+        min_height = 26.0f;
+        font_size = (int)(screen_width * 0.13f);
+        min_size = 23;
+        max_size = 80;
+        floor_min = 18;
+    }
+
+    int max_height = (int)(screen_height * max_hight_ratio);
+    if(max_height < (int)min_height) max_height = (int)min_height;
+
+    if(font_size < min_size) font_size = min_size;
+    else if(font_size > max_size) font_size = max_size;
+
+    if(mode != 2)
+        while(font_size > floor_min && (
+              MeasureText(label, font_size) + font_size*1.2f > max_width ||
+              font_size * 1.6f > max_height))
+            --font_size;
+    else
+        while(font_size > floor_min && (
+            MeasureText(label, font_size) > max_width || font_size > max_height))
+            --font_size;
+    
+    return font_size;
 }
 
 bool is_on_snake(GameState* gamestate, int x, int y){
@@ -549,6 +593,15 @@ bool is_on_snake(GameState* gamestate, int x, int y){
     return false;
 }
 
+bool is_in_bounds(GameState* gamestate, int x, int y){
+    return x >= 0 && x < gamestate->width &&
+           y >= 0 && y < gamestate->height;
+}
+
+bool is_walkable_cell(GameState* gamestate, int x, int y){
+    return is_in_bounds(gamestate, x, y) && gamestate->map[y][x] != '#';
+}
+
 int count_open_neighbor(GameState* gamestate, int x, int y){
     int dx[4] = {1, -1, 0, 0};
     int dy[4] = {0, 0, 1, -1};
@@ -557,9 +610,7 @@ int count_open_neighbor(GameState* gamestate, int x, int y){
     for(int i = 0; i < 4; ++i){
         int nextX = x + dx[i];
         int nextY = y + dy[i];
-        if(nextX >= 0 && nextX < gamestate->width &&
-           nextY >= 0 && nextY < gamestate->height &&
-           gamestate->map[nextY][nextX] != '#'){
+        if(is_walkable_cell(gamestate, nextX, nextY) == true){
             ++open_neighbor_count;
         }
     }
@@ -613,8 +664,7 @@ void ensure_food_access(GameState* gamestate, int x, int y){
     for(int i = 0; i < 4; ++i){
         int nextX = x + dx[i];
         int nextY = y + dy[i];
-        if(nextX >= 0 && nextX < gamestate->width &&
-            nextY >= 0 && nextY < gamestate->height){
+        if(is_in_bounds(gamestate, nextX, nextY) == true){
             if(gamestate->map[nextY][nextX] == '#'){
                 obstacle_X[obstacle_count] = nextX;
                 obstacle_Y[obstacle_count] = nextY;
@@ -746,7 +796,7 @@ void snakestate(GameState* gamestate, double frameInterval){
             gamestate->map[nextY][nextX] = ' ';
             generate_food(gamestate);
 
-            // 45% 機率生成一顆道具
+            // 45%/35%/25% 機率生成一顆道具
             if(rand() % 100 < gamestate->booster_probability){
                 generate_booster(gamestate);
             }
@@ -806,9 +856,7 @@ void redirect(GameState* gamestate){
         int nextX = headX + candidate_dx[i];
         int nextY = headY + candidate_dy[i];
         
-        if(nextX >= 0 && nextX < gamestate->width &&
-           nextY >= 0 && nextY < gamestate->height &&
-           gamestate->map[nextY][nextX] != '#' &&
+        if(is_walkable_cell(gamestate, nextX, nextY) == true &&
            is_on_snake(gamestate, nextX, nextY) == false){
             gamestate->x_movement = candidate_dx[i];
             gamestate->y_movement = candidate_dy[i];
@@ -844,8 +892,7 @@ void rewind_snake(GameState* gamestate, int backsteps){
         int candidateX = prevX - gamestate->x_movement;
         int candidateY = prevY - gamestate->y_movement;
 
-        if(candidateX >= 0 && candidateX < gamestate->width &&
-           candidateY >= 0 && candidateY < gamestate->height){
+        if(is_in_bounds(gamestate, candidateX, candidateY) == true){
             gamestate->snakeX[i] = candidateX;
             gamestate->snakeY[i] = candidateY;
         }else{
@@ -857,38 +904,35 @@ void rewind_snake(GameState* gamestate, int backsteps){
 }
 
 void collision_and_life(GameState* gamestate, int nextX, int nextY){
-    if(gamestate->lives > 0){
-        --gamestate->lives;
-        if(gamestate->lives == 0){
-            gamestate->slow_timer = 0.0;
-            gamestate->speed_timer = 0.0;
-            gamestate->is_game_over = true;
-            return;
-        }
-
-        if(nextX < 0 || nextX >= gamestate->width ||
-           nextY < 0 || nextY >= gamestate->height){
-            if(nextX < 0) gamestate->snakeX[0] = 0;
-            else if(nextX >= gamestate->width) gamestate->snakeX[0] = gamestate->width - 1;
-            if(nextY < 0) gamestate->snakeY[0] = 0;
-            else if(nextY >= gamestate->height) gamestate->snakeY[0] = gamestate->height - 1;
-            redirect(gamestate);
-        }else if(gamestate->map[nextY][nextX] == '#'){
-            gamestate->map[nextY][nextX] = ' ';
-            rewind_snake(gamestate, 3);
-        }else{
-            rewind_snake(gamestate, 3);
-            redirect(gamestate);
-        }
-        
-        //扣命後->長度縮短 1 、給予 2 秒減速
-        if(gamestate->snake_length > 3) --gamestate->snake_length;
+    --gamestate->lives;
+    if(gamestate->lives == 0){
+        gamestate->slow_timer = 0.0;
         gamestate->speed_timer = 0.0;
-        gamestate->slow_timer = 2.0;
-        gamestate->moveInterval = gamestate->base_moveInterval * 1.6;
-        gamestate->moveTimer = 0.0;
+        gamestate->is_game_over = true;
         return;
     }
+
+    if(is_in_bounds(gamestate, nextX, nextY) == false){ //撞牆
+        if(nextX < 0) gamestate->snakeX[0] = 0;
+        else if(nextX >= gamestate->width) gamestate->snakeX[0] = gamestate->width - 1;
+        if(nextY < 0) gamestate->snakeY[0] = 0;
+        else if(nextY >= gamestate->height) gamestate->snakeY[0] = gamestate->height - 1;
+        redirect(gamestate);
+    }else if(gamestate->map[nextY][nextX] == '#'){ //撞障礙物
+        gamestate->map[nextY][nextX] = ' ';
+        rewind_snake(gamestate, 3);
+    }else{ //撞自己
+        rewind_snake(gamestate, 3);
+        redirect(gamestate);
+    }
+    
+    //扣命後->長度縮短 1 、給予 2 秒減速
+    if(gamestate->snake_length > 3) --gamestate->snake_length;
+    gamestate->speed_timer = 0.0;
+    gamestate->slow_timer = 2.0;
+    gamestate->moveInterval = gamestate->base_moveInterval * 1.6;
+    gamestate->moveTimer = 0.0;
+    return;
 }
 
 //用 WSAD 鍵控制上下左右，並防止 180 度轉向
@@ -1007,11 +1051,7 @@ void game_drawing(GameState* gamestate){
 
         int title_X = (screen_width - MeasureText(pause_title, title_font_size)) / 2;
         int title_Y = gamestate->hud_height + (screen_height - total_block_height)/2;
-        int bold = (title_font_size >= 40) ? 2 : 1;
-        DrawText(pause_title, title_X,        title_Y,        title_font_size, YELLOW);
-        DrawText(pause_title, title_X + bold, title_Y,        title_font_size, YELLOW);
-        DrawText(pause_title, title_X,        title_Y + bold, title_font_size, YELLOW);
-        DrawText(pause_title, title_X + bold, title_Y + bold, title_font_size, YELLOW);
+        draw_text_bold(pause_title, title_X, title_Y, title_font_size, YELLOW);
 
         int sub1_x = (screen_width - MeasureText(pause_sub1, sub_font_size))/2;
         int sub1_y = title_Y + title_font_size + gap_title;
@@ -1029,26 +1069,9 @@ void game_drawing(GameState* gamestate){
         int button_font_size;
         int draw_count = 0;
 
-        int padding = (int)(screen_width * 0.1f);
-        if(padding < 12) padding = 12;
-        else if(padding > 60) padding = 60;
-        int max_text_width = screen_width - padding*2;
-        if(max_text_width < 40) max_text_width = 40;
-
         if(gamestate->is_game_start == false){
             //Start 按鈕設定
-            button_font_size = (int)(screen_width * 0.09f);
-            if(button_font_size < 20) button_font_size = 20;
-            else if(button_font_size < 25) button_font_size = 25;
-            else if(button_font_size > 60) button_font_size = 60;
-
-            int max_button_height = (int)(screen_height * 0.45f);
-            if(max_button_height < 24) max_button_height = 24;
-            while(button_font_size > 12 && (
-                  MeasureText("Start", button_font_size) + button_font_size*1.2f > max_text_width||
-                  button_font_size * 1.6f > max_button_height))
-                --button_font_size;
-
+            button_font_size = get_font_size("Start", screen_width, screen_height, 0);
             buttons[0] = gamestate->start_button;
             labels[0] = "Start";
             fills[0] = (Color){20 , 65, 30, 255};
@@ -1060,42 +1083,14 @@ void game_drawing(GameState* gamestate){
             const char *title = (gamestate->is_game_win == true) ? "You Win!" : "Game Over!";
             Color title_color = (gamestate->is_game_win == true) ? (Color){255, 191, 0, 255} : RED;
 
-            int title_font_size = (int)(screen_width * 0.13f);
-            if(title_font_size < 23) title_font_size = 23;
-            else if(title_font_size < 28) title_font_size = 28;
-            else if(title_font_size > 80) title_font_size = 80;
-
-            int max_title_height = (int)(screen_height * 0.42f);
-            if(max_title_height < 26) max_title_height = 26;
-            while(title_font_size > 12 && (
-                  MeasureText(title, title_font_size) > max_text_width ||
-                  title_font_size > max_title_height))
-                --title_font_size;
-            
-            while(title_font_size > 15 && MeasureText(title, title_font_size) > screen_width-padding*2)
-                -- title_font_size;
-
+            int title_font_size = get_font_size(title, screen_width, screen_height, 2);
             int title_width = MeasureText(title, title_font_size);
             int title_X = (screen_width - title_width) / 2;
             int title_Y = gamestate->hud_height + (screen_height / 2) - title_font_size - gamestate->height * 0.1f;
-            int bold = (title_font_size >= 40) ? 2 : 1;
-            DrawText(title, title_X,        title_Y,        title_font_size, title_color);
-            DrawText(title, title_X + bold, title_Y,        title_font_size, title_color);
-            DrawText(title, title_X,        title_Y + bold, title_font_size, title_color);
-            DrawText(title, title_X + bold, title_Y + bold, title_font_size, title_color);
-
+            draw_text_bold(title, title_X, title_Y, title_font_size, title_color);
+            
             //Restart/Exit 按鈕設定
-            button_font_size = (int)(screen_width * 0.06f);
-            if(button_font_size < 15) button_font_size = 15;
-            else if(button_font_size < 20) button_font_size = 20;
-            else if(button_font_size > 44) button_font_size = 44;
-
-            int max_button_height = (int)(screen_height * 0.28f);
-            if(max_button_height < 22) max_button_height = 22;
-            while(button_font_size > 10 && (
-                  MeasureText("Restart", button_font_size) + button_font_size*1.2f > max_text_width*0.48f ||
-                  button_font_size * 1.6f > max_button_height))
-                --button_font_size;
+            button_font_size = get_font_size("Restart", screen_width, screen_height, 1);
 
             buttons[0] = gamestate->restart_button;
             labels[0] = "Restart";
@@ -1111,18 +1106,17 @@ void game_drawing(GameState* gamestate){
         }
         //畫出按鈕、其中文字
         for(int i = 0; i < draw_count; ++i){
-            Rectangle button = buttons[i];
-            const char* label = labels[i];
-            Color fill = fills[i];
-            DrawRectangleRec(button, fill);
-            DrawRectangleLinesEx(button, 2, WHITE);
-
-            int button_text_width = MeasureText(label, button_font_size);
-            int button_text_X = (int) button.x + (button.width - button_text_width) / 2;
-            int button_text_Y = (int) button.y + (button.height - button_font_size) / 2;
-            DrawText(label, button_text_X, button_text_Y, button_font_size, text_colors[i]);
+            draw_button(buttons[i], labels[i], fills[i], text_colors[i], button_font_size);
         }
     }
+}
+
+void draw_text_bold(const char* text, int x, int y, int font_size, Color color){
+    int bold = (font_size >= 40) ? 2 : 1;
+    DrawText(text, x,        y,        font_size, color);
+    DrawText(text, x + bold, y,        font_size, color);
+    DrawText(text, x,        y + bold, font_size, color);
+    DrawText(text, x + bold, y + bold, font_size, color);
 }
 
 void hud_drawing(GameState* gamestate, int screen_width){
@@ -1143,23 +1137,21 @@ void hud_drawing(GameState* gamestate, int screen_width){
     }
 
     if(screen_width < 360){
-        if(label != NULL){
+        if(label != NULL)
             snprintf(hud_text, sizeof(hud_text), "LV%d SCR:%d/%d HP:%d  %s:%.0f",
                      gamestate->level, gamestate->current_score, gamestate->target_score, gamestate->lives, label, timer);
-        }else{
+        else
             snprintf(hud_text, sizeof(hud_text), "LV%d SCR:%d/%d HP:%d",
                      gamestate->level, gamestate->current_score, gamestate->target_score, gamestate->lives);
-        }
         snprintf(sample_text, sizeof(sample_text), "LV%d SCR:%d/%d HP:%d SPD:0",
                  gamestate->max_level, gamestate->target_score, gamestate->target_score, gamestate->lives);
     }else{
-        if(label != NULL){
+        if(label != NULL)
             snprintf(hud_text, sizeof(hud_text), "LV: %d/%d  Score: %04d/%04d  HP: %d  %s: %.1fs",
                  gamestate->level, gamestate->max_level, gamestate->current_score, gamestate->target_score, gamestate->lives, label, timer);
-        }else{
+        else
             snprintf(hud_text, sizeof(hud_text), "LV: %d/%d  Score: %04d/%04d  HP: %d",
                  gamestate->level, gamestate->max_level, gamestate->current_score, gamestate->target_score, gamestate->lives);
-        }
         snprintf(sample_text, sizeof(sample_text), "LV: %d/%d  Score: %04d/%04d  HP: %d  Speed: 0.0s",
                  gamestate->max_level, gamestate->max_level, gamestate->target_score, gamestate->target_score, gamestate->lives);
     }
@@ -1175,7 +1167,7 @@ void hud_drawing(GameState* gamestate, int screen_width){
     if(hud_font_size > max_height) hud_font_size = max_height;
     if(hud_font_size < 14) hud_font_size = 14;
 
-    while(hud_font_size > 1 && MeasureText(sample_text, hud_font_size) > max_text_width)
+    while(hud_font_size > 5 && MeasureText(sample_text, hud_font_size) > max_text_width)
         --hud_font_size;
 
     DrawText(hud_text, padding, (gamestate->hud_height - hud_font_size) / 2, hud_font_size, WHITE);
